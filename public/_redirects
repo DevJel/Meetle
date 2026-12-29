@@ -1,0 +1,3 @@
+# Cloudflare Pages automatically serves /api/* via functions/api/[[route]].ts
+# All other routes fall back to the SPA entry point.
+/* /index.html 200

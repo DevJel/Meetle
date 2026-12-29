@@ -1,0 +1,19 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "meetle"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "./dist"
+
+# Optional persistent database (Cloudflare D1 SQLite).
+# 1. Run: npx wrangler d1 create meetle-db
+# 2. Paste the returned database_id below and uncomment this block.
+# 3. Run: npx wrangler d1 execute meetle-db --remote --file=./functions/schema.sql
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "meetle-db"
+# database_id = "YOUR_D1_DATABASE_ID"
+
+# Optional environment variables (set secrets with `wrangler pages secret put`):
+# [vars]
+# APP_URL = "https://your-project.pages.dev"

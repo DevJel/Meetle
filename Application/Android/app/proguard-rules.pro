@@ -1,0 +1,2 @@
+-keepattributes *Annotation*, Signature
+-keepclassmembers class app.meetle.mobile.data.** { *; }
