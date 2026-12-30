@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,7 +18,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.meetle.mobile.ui.components.MeetleAnimatedLoader
 import app.meetle.mobile.ui.components.MeetleCard
+import app.meetle.mobile.ui.components.MeetleEmptyState
+import app.meetle.mobile.ui.components.MeetleErrorBanner
 import app.meetle.mobile.ui.state.MeetleUiState
 import app.meetle.mobile.ui.state.MeetleViewModel
 import app.meetle.mobile.ui.theme.MeetlePalette
@@ -51,8 +56,16 @@ fun NotificationsScreen(state: MeetleUiState, vm: MeetleViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Alerts", style = MaterialTheme.typography.headlineSmall, color = palette.ink)
-                TextButton(onClick = { vm.markAllRead() }) {
-                    Text("Mark all read", color = palette.accent, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { vm.loadNotifications() }, enabled = !state.loadingNotifications) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", tint = palette.ink)
+                    }
+                    TextButton(
+                        onClick = { vm.markAllRead() },
+                        enabled = state.unreadNotifications > 0,
+                    ) {
+                        Text("Mark all read", color = palette.accent, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -67,31 +80,47 @@ fun NotificationsScreen(state: MeetleUiState, vm: MeetleViewModel) {
             }
         }
 
-        if (visible.isEmpty()) {
+        state.notificationsError?.let { err ->
             item {
-                MeetleCard(contentPadding = 28.dp) {
-                    Text("You're all caught up", fontWeight = FontWeight.Bold, color = palette.ink)
-                    Text("No notifications match this filter.", fontSize = 13.sp, color = palette.muted)
+                MeetleErrorBanner(
+                    title = "Could not load notifications",
+                    message = err,
+                    onRetry = { vm.loadNotifications() },
+                )
+            }
+        }
+
+        when {
+            state.loadingNotifications && state.notifications.isEmpty() -> {
+                item { MeetleAnimatedLoader(message = "Loading alerts…") }
+            }
+            visible.isEmpty() && state.notificationsError == null -> {
+                item {
+                    MeetleEmptyState(
+                        title = "You're all caught up",
+                        subtitle = "No notifications match this filter.",
+                    )
                 }
             }
-        } else {
-            items(visible, key = { it.id }) { item ->
-                MeetleCard(
-                    modifier = Modifier.clickable { if (!item.read) vm.markRead(item.id) },
-                    borderColor = if (item.read) palette.line else palette.accent.copy(alpha = 0.4f),
-                    containerColor = if (item.read) palette.surface else palette.accentSoft.copy(alpha = 0.45f),
-                ) {
-                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 5.dp)
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(if (item.read) palette.line else palette.accent),
-                        )
-                        Column {
-                            Text(item.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.ink)
-                            Text(item.message, fontSize = 12.sp, color = palette.muted)
+            else -> {
+                items(visible, key = { it.id }) { item ->
+                    MeetleCard(
+                        modifier = Modifier.clickable { if (!item.read) vm.markRead(item.id) },
+                        borderColor = if (item.read) palette.line else palette.accent.copy(alpha = 0.4f),
+                        containerColor = if (item.read) palette.surface else palette.accentSoft.copy(alpha = 0.45f),
+                    ) {
+                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 5.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(if (item.read) palette.line else palette.accent),
+                            )
+                            Column {
+                                Text(item.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.ink)
+                                Text(item.message, fontSize = 12.sp, color = palette.muted)
+                            }
                         }
                     }
                 }

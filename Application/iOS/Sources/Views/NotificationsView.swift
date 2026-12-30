@@ -3,6 +3,7 @@ import SwiftUI
 struct NotificationsView: View {
     @EnvironmentObject private var store: AppStore
     @State private var filter: String = "all"
+    @State private var markingAll = false
 
     private let filters = ["all", "unread", "booking", "team", "auth"]
 
@@ -31,19 +32,19 @@ struct NotificationsView: View {
                     }
                 }
 
-                if visible.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "bell.slash")
-                            .font(.title2)
-                            .foregroundStyle(MeetleTheme.muted)
-                        Text("You're all caught up")
-                            .font(.headline.weight(.bold))
-                        Text("No notifications match this filter.")
-                            .font(.caption)
-                            .foregroundStyle(MeetleTheme.muted)
+                if let err = store.notificationsError {
+                    MeetleErrorBannerView(title: "Could not load notifications", message: err) {
+                        Task { await store.loadNotifications() }
                     }
-                    .frame(maxWidth: .infinity)
-                    .meetleCard(padding: 28)
+                }
+
+                if store.loadingNotifications && store.notifications.isEmpty {
+                    MeetleAnimatedLoaderView(message: "Loading alerts…")
+                } else if visible.isEmpty && store.notificationsError == nil {
+                    MeetleEmptyCalendarView(
+                        title: "You're all caught up",
+                        subtitle: "No notifications match this filter."
+                    )
                 } else {
                     ForEach(visible) { item in
                         Button {
@@ -81,11 +82,23 @@ struct NotificationsView: View {
         .background(MeetleTheme.background)
         .navigationTitle("Alerts")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Mark all read") {
-                    Task { await store.markAllRead() }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    Task { await store.loadNotifications() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(store.loadingNotifications)
+
+                Button(markingAll ? "Marking…" : "Mark all read") {
+                    Task {
+                        markingAll = true
+                        await store.markAllRead()
+                        markingAll = false
+                    }
                 }
                 .font(.caption.weight(.semibold))
+                .disabled(markingAll || store.unreadNotifications == 0)
             }
         }
         .task { await store.loadNotifications() }

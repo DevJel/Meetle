@@ -20,6 +20,7 @@ final class MeetleAPI {
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private(set) var bearerToken: String?
+    var onUnauthorized: (() -> Void)?
 
     init(baseURL: URL? = nil) {
         if let baseURL {
@@ -60,13 +61,30 @@ final class MeetleAPI {
             request.httpBody = try encoder.encode(AnyEncodable(body))
         }
 
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError {
+            if urlError.code == .timedOut {
+                throw MeetleAPIError.server("Request timed out. Please try again.")
+            } else if urlError.code == .notConnectedToInternet || urlError.code == .networkConnectionLost {
+                throw MeetleAPIError.server("You appear to be offline. Check your connection and retry.")
+            }
+            throw MeetleAPIError.server("Network error. Please try again.")
+        }
         guard let http = response as? HTTPURLResponse else {
             throw MeetleAPIError.server("No response from server.")
         }
 
         if !(200...299).contains(http.statusCode) {
             let apiErr = try? decoder.decode(APIErrorResponse.self, from: data)
+            if http.statusCode == 401,
+               bearerToken != nil,
+               !path.contains("/api/auth/login"),
+               !path.contains("/api/auth/otp") {
+                onUnauthorized?()
+            }
             throw MeetleAPIError.server(apiErr?.error ?? "Request failed (\(http.statusCode))")
         }
 
@@ -269,6 +287,25 @@ final class MeetleAPI {
         return try await send("/api/admin/invites", method: "POST", body: Payload(email: email, role: role))
     }
 
+    func revokeInvite(id: String) async throws {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        struct Empty: Decodable {}
+        let _: Empty = try await send("/api/admin/invites/\(encodedId)", method: "DELETE")
+    }
+
+    func updateMemberRole(membershipId: String, role: UserRole) async throws {
+        struct Payload: Encodable { let role: UserRole }
+        struct Empty: Decodable {}
+        let encodedId = membershipId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? membershipId
+        let _: Empty = try await send("/api/admin/members/\(encodedId)", method: "PATCH", body: Payload(role: role))
+    }
+
+    func removeMember(membershipId: String) async throws {
+        struct Empty: Decodable {}
+        let encodedId = membershipId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? membershipId
+        let _: Empty = try await send("/api/admin/members/\(encodedId)", method: "DELETE")
+    }
+
     func fetchTenants() async throws -> TenantsEnvelope {
         try await send("/api/admin/tenants")
     }
@@ -276,6 +313,15 @@ final class MeetleAPI {
     func createTenant(name: String, plan: String) async throws -> TenantEnvelope {
         struct Payload: Encodable { let name, plan: String }
         return try await send("/api/admin/tenants", method: "POST", body: Payload(name: name, plan: plan))
+    }
+
+    func updateCurrentTenant(name: String? = nil, mfaRequired: Bool? = nil, ssoEnforced: Bool? = nil) async throws -> TenantEnvelope {
+        struct Payload: Encodable {
+            let name: String?
+            let mfaRequired: Bool?
+            let ssoEnforced: Bool?
+        }
+        return try await send("/api/admin/tenants/current", method: "PATCH", body: Payload(name: name, mfaRequired: mfaRequired, ssoEnforced: ssoEnforced))
     }
 
     func fetchAuditLogs() async throws -> AuditEnvelope {

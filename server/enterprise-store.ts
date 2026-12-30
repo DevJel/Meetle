@@ -7,6 +7,10 @@ import type {
   MembershipWithTenant,
   NotificationCategory,
   NotificationItem,
+  PlatformActivityEntry,
+  PlatformId,
+  PlatformTenantSummary,
+  PlatformUserSummary,
   Role,
   SafeUser,
   StoredSettingsPayload,
@@ -18,6 +22,7 @@ import {
   DEFAULT_EVENT_TYPES,
   createDefaultSettingsPayload,
 } from '../src/lib/defaults.ts';
+import { ROLE_HIERARCHY } from '../src/lib/rbac.ts';
 import { randomId, sanitizeSlug } from './meetle-core.ts';
 
 export interface StoredUser extends SafeUser {
@@ -539,6 +544,136 @@ export function createEnterpriseStore() {
     listAuditLogs(tenantId: string): AuditLogEntry[] {
       ensureTenantBuckets(tenantId);
       return auditByTenant.get(tenantId)!.map((a) => ({ ...a }));
+    },
+
+    // Platform Admin (global cross-tenant read/aggregation — strictly super_admin only)
+    listPlatformUsers(): PlatformUserSummary[] {
+      const todayAllBookings: Array<{ tenantId: string; email: string }> = [];
+      for (const [tid, bMap] of bookingsByTenant.entries()) {
+        for (const b of bMap.values()) {
+          todayAllBookings.push({ tenantId: tid, email: b.email.toLowerCase() });
+        }
+      }
+      const list: PlatformUserSummary[] = [];
+      for (const u of users.values()) {
+        const userMemberships = Array.from(memberships.values())
+          .filter((m) => m.userId === u.id)
+          .map((m) => {
+            const tenant = tenants.get(m.tenantId);
+            return {
+              membershipId: m.id,
+              tenantId: m.tenantId,
+              tenantName: tenant?.name || m.tenantId,
+              tenantSlug: tenant?.slug || 'workspace',
+              role: m.role,
+              status: m.status,
+              joinedAt: m.createdAt,
+            };
+          });
+        let highestRole: Role = 'viewer';
+        for (const m of userMemberships) {
+          if (ROLE_HIERARCHY[m.role] > ROLE_HIERARCHY[highestRole]) {
+            highestRole = m.role;
+          }
+        }
+        const tenantIds = new Set(userMemberships.map((m) => m.tenantId));
+        const bookingCount = todayAllBookings.filter(
+          (b) => tenantIds.has(b.tenantId) || b.email === u.email.toLowerCase(),
+        ).length;
+        list.push({
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          initials: u.initials,
+          title: u.title,
+          avatarUrl: u.avatarUrl,
+          status: u.status === 'suspended' ? 'suspended' : 'active',
+          emailVerified: u.emailVerified,
+          mfaEnabled: u.mfaEnabled,
+          highestRole,
+          bookingCount,
+          createdAt: u.createdAt,
+          lastLoginAt: u.lastLoginAt,
+          memberships: userMemberships,
+        });
+      }
+      return list.sort(
+        (a, b) => ROLE_HIERARCHY[b.highestRole] - ROLE_HIERARCHY[a.highestRole] || a.name.localeCompare(b.name),
+      );
+    },
+
+    listPlatformTenants(): PlatformTenantSummary[] {
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const out: PlatformTenantSummary[] = [];
+      for (const tenant of tenants.values()) {
+        ensureTenantBuckets(tenant.id);
+        const memberCount = Array.from(memberships.values()).filter((m) => m.tenantId === tenant.id).length;
+        const tenantBookings = Array.from(bookingsByTenant.get(tenant.id)!.values());
+        const tenantEvents = Array.from(eventTypesByTenant.get(tenant.id)!.values());
+        const pendingInviteCount = Array.from(invites.values()).filter(
+          (inv) => inv.tenantId === tenant.id && !inv.acceptedAt && Date.parse(inv.expiresAt) > Date.now(),
+        ).length;
+        const tenantOutbox = outboxByTenant.get(tenant.id)!;
+        const unreadNotifications = notificationsByTenant.get(tenant.id)!.filter((n) => !n.read).length;
+
+        out.push({
+          ...structuredClone(tenant),
+          memberCount,
+          bookingCount: tenantBookings.length,
+          upcomingBookingCount: tenantBookings.filter((b) => b.date >= todayKey).length,
+          eventTypeCount: tenantEvents.length,
+          activeEventTypeCount: tenantEvents.filter((e) => e.active).length,
+          pendingInviteCount,
+          unreadNotifications,
+          emailsSent: tenantOutbox.filter((e) => e.status === 'sent').length,
+          emailsFailed: tenantOutbox.filter((e) => e.status === 'failed').length,
+          emailsQueued: tenantOutbox.filter((e) => e.status === 'queued_preview').length,
+        });
+      }
+      return out;
+    },
+
+    listAllPlatformBookings(): Array<{ tenantId: string; booking: Booking }> {
+      const out: Array<{ tenantId: string; booking: Booking }> = [];
+      for (const [tid, bMap] of bookingsByTenant.entries()) {
+        for (const booking of bMap.values()) {
+          out.push({ tenantId: tid, booking: structuredClone(booking) });
+        }
+      }
+      return out;
+    },
+
+    listAllPlatformOutbox(): EmailOutboxItem[] {
+      const out: EmailOutboxItem[] = [];
+      for (const list of outboxByTenant.values()) {
+        out.push(...list.map((e) => ({ ...e })));
+      }
+      return out.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    },
+
+    listAllPlatformAudit(limit = 60): PlatformActivityEntry[] {
+      const out: PlatformActivityEntry[] = [];
+      for (const [tid, list] of auditByTenant.entries()) {
+        const tenantName = tenants.get(tid)?.name || tid;
+        for (const entry of list) {
+          out.push({ ...entry, tenantName });
+        }
+      }
+      return out.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, limit);
+    },
+
+    countAllMemberships(): number {
+      return memberships.size;
+    },
+
+    countPlatformUsageByPlatform(): Record<PlatformId, number> {
+      const counts = {} as Record<PlatformId, number>;
+      for (const bMap of bookingsByTenant.values()) {
+        for (const b of bMap.values()) {
+          counts[b.location] = (counts[b.location] || 0) + 1;
+        }
+      }
+      return counts;
     },
   };
 }

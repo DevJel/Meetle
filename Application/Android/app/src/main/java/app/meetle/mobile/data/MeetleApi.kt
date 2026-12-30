@@ -3,9 +3,14 @@ package app.meetle.mobile.data
 import app.meetle.mobile.BuildConfig
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import retrofit2.HttpException
 import retrofit2.Retrofit
+import java.io.IOException
+import java.net.SocketTimeoutException
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -89,11 +94,23 @@ interface MeetleApiService {
     @POST("/api/admin/invites")
     suspend fun inviteMember(@Body body: InviteMemberRequest): InviteEnvelope
 
+    @DELETE("/api/admin/invites/{id}")
+    suspend fun deleteInvite(@Path("id") id: String): GenericOk
+
+    @PATCH("/api/admin/members/{membershipId}")
+    suspend fun updateMemberRole(@Path("membershipId") membershipId: String, @Body body: UpdateMemberRoleRequest): GenericOk
+
+    @DELETE("/api/admin/members/{membershipId}")
+    suspend fun removeMember(@Path("membershipId") membershipId: String): GenericOk
+
     @GET("/api/admin/tenants")
     suspend fun fetchTenants(): TenantsEnvelope
 
     @POST("/api/admin/tenants")
     suspend fun createTenant(@Body body: CreateTenantRequest): TenantEnvelope
+
+    @PATCH("/api/admin/tenants/current")
+    suspend fun updateCurrentTenant(@Body body: UpdateTenantRequest): TenantEnvelope
 
     @GET("/api/admin/audit-logs")
     suspend fun fetchAuditLogs(): AuditEnvelope
@@ -103,6 +120,9 @@ object MeetleNetwork {
     // Session Bearer token kept strictly in memory (never written to unencrypted preferences).
     @Volatile
     var bearerToken: String? = null
+
+    @Volatile
+    var onUnauthorized: (() -> Unit)? = null
 
     val baseUrl: String = BuildConfig.MEETLE_API_BASE_URL.trimEnd('/')
 
@@ -115,12 +135,19 @@ object MeetleNetwork {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .addInterceptor { chain ->
-            val reqBuilder = chain.request().newBuilder()
+            val orig = chain.request()
+            val reqBuilder = orig.newBuilder()
                 .header("Content-Type", "application/json")
+            val hadToken = bearerToken != null
             bearerToken?.let { token ->
                 reqBuilder.header("Authorization", "Bearer $token")
             }
-            chain.proceed(reqBuilder.build())
+            val response = chain.proceed(reqBuilder.build())
+            val path = orig.url.encodedPath
+            if (response.code == 401 && hadToken && !path.contains("/api/auth/login") && !path.contains("/api/auth/otp")) {
+                onUnauthorized?.invoke()
+            }
+            response
         }
         .build()
 
@@ -131,5 +158,20 @@ object MeetleNetwork {
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
             .create(MeetleApiService::class.java)
+    }
+
+    fun extractErrorMessage(err: Throwable, fallback: String = "Something went wrong. Please try again."): String {
+        return when (err) {
+            is SocketTimeoutException -> "Request timed out. Please try again."
+            is IOException -> "You appear to be offline. Check your connection and retry."
+            is HttpException -> {
+                val raw = runCatching { err.response()?.errorBody()?.string() }.getOrNull()
+                val parsed = raw?.let {
+                    runCatching { json.parseToJsonElement(it).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                }
+                parsed?.takeIf { it.isNotBlank() } ?: "Request failed (${err.code()})"
+            }
+            else -> err.message?.takeIf { it.isNotBlank() } ?: fallback
+        }
     }
 }

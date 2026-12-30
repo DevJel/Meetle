@@ -39,6 +39,7 @@ object RbacHelper {
     }
 
     fun canManageEvents(role: String?): Boolean = role != null && role != "viewer"
+    fun canManageSettings(role: String?): Boolean = role in setOf("super_admin", "org_admin")
     fun canManageTeam(role: String?): Boolean = role in setOf("super_admin", "org_admin", "manager")
     fun canInviteTeam(role: String?): Boolean = role in setOf("super_admin", "org_admin")
     fun canCreateTenant(role: String?): Boolean = role == "super_admin"
@@ -298,7 +299,13 @@ data class AuditLogEntry(
 @Serializable data class ScheduleInviteRequest(val recipients: List<String>, val message: String? = null)
 @Serializable data class ShareBookingRequest(val recipients: List<String>, val note: String? = null, val addAsGuests: Boolean = true)
 @Serializable data class InviteMemberRequest(val email: String, val role: String)
+@Serializable data class UpdateMemberRoleRequest(val role: String)
 @Serializable data class CreateTenantRequest(val name: String, val plan: String)
+@Serializable data class UpdateTenantRequest(
+    val name: String? = null,
+    val mfaRequired: Boolean? = null,
+    val ssoEnforced: Boolean? = null,
+)
 
 @Serializable data class EventEnvelope(val eventType: EventType)
 @Serializable data class BookingEnvelope(val booking: Booking)

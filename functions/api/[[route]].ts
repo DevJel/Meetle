@@ -29,13 +29,16 @@ import { createEnterpriseStore, toSafeUser, type StoredUser } from '../../server
 import {
   buildBookingEmail,
   buildBookingShareEmail,
+  buildEmailTemplatePreviews,
   buildInviteEmail,
   buildOtpEmail,
+  buildSecurityAlertEmail,
   buildScheduleInviteEmail,
   buildTestEmail,
   getSmtpStatus,
   type RenderedEmail,
 } from '../../server/mailer.ts';
+import { buildPlatformOverview } from '../../server/platform-analytics.ts';
 
 interface CloudflareEnv extends EnvLike {
   EMAIL_WEBHOOK_URL?: string;
@@ -48,6 +51,7 @@ interface PagesContext {
   params: { route?: string | string[] };
 }
 
+const EDGE_STARTED_AT = Date.now();
 const store = createEnterpriseStore();
 
 function json(data: unknown, status = 200): Response {
@@ -668,13 +672,40 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     return json({ smtpStatus: getSmtpStatus(env), outbox: store.listEmailOutbox(auth.tenantId) });
   }
 
+  if (routePath === '/admin/email-templates' && method === 'GET') {
+    const denied = checkPerm('smtp:manage');
+    if (denied) return denied;
+    const tenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
+    const settingsPayload = store.getSettingsPayload(auth.tenantId);
+    const templates = buildEmailTemplatePreviews({
+      orgName: tenant.name,
+      brandColor: tenant.brandColor,
+      origin: new URL(request.url).origin,
+      hostName: settingsPayload.settings.profile.name || auth.user.name,
+      hostEmail: settingsPayload.settings.profile.email || auth.user.email,
+      smtp: getSmtpStatus(env),
+    });
+    return json({ templates });
+  }
+
   if (routePath === '/admin/email/test' && method === 'POST') {
     const denied = checkPerm('notifications:send_test');
     if (denied) return denied;
     const to = sanitizeString((await readJson(request)).to, 254).toLowerCase() || auth.user.email;
+    if (!isValidEmail(to)) return json({ error: 'Enter a valid recipient email' }, 400);
     const tenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
     const smtp = getSmtpStatus(env);
-    const result = await sendEdgeEmail(env, auth.tenantId, to, buildTestEmail(tenant.name, to, smtp.host));
+    const result = await sendEdgeEmail(
+      env,
+      auth.tenantId,
+      to,
+      buildTestEmail(tenant.name, to, smtp.host, {
+        port: smtp.port,
+        region: smtp.region,
+        secure: smtp.secure,
+        brandColor: tenant.brandColor,
+      }),
+    );
     return json({ ...result, smtpStatus: smtp });
   }
 
@@ -682,6 +713,159 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const denied = checkPerm('audit:read');
     if (denied) return denied;
     return json({ logs: store.listAuditLogs(auth.tenantId) });
+  }
+
+  // Super Admin — Platform-Wide Control Plane
+  if (routePath === '/platform/overview' && method === 'GET') {
+    if (auth.role !== 'super_admin') return json({ error: 'Super Admin platform privileges are required.' }, 403);
+    return json(buildPlatformOverview(store, env, EDGE_STARTED_AT));
+  }
+
+  if (routePath === '/platform/activity' && method === 'GET') {
+    if (auth.role !== 'super_admin') return json({ error: 'Super Admin platform privileges are required.' }, 403);
+    return json({ activity: store.listAllPlatformAudit(80) });
+  }
+
+  if (routeParts[0] === 'platform' && routeParts[1] === 'users' && routeParts[2] && !routeParts[3] && method === 'PATCH') {
+    if (auth.role !== 'super_admin') return json({ error: 'Super Admin platform privileges are required.' }, 403);
+    const userId = decodeURIComponent(routeParts[2]);
+    const target = store.getUserById(userId);
+    if (!target) return json({ error: 'User not found' }, 404);
+    const body = await readJson(request);
+    const patch: Partial<StoredUser> = {};
+    let securityEvent: { title: string; summary: string; severity: 'info' | 'warning' | 'critical' } | null = null;
+    if (body.status === 'active' || body.status === 'suspended') {
+      if (target.id === auth.user.id && body.status === 'suspended') {
+        return json({ error: 'You cannot suspend your own Super Admin account.' }, 400);
+      }
+      if (body.status !== target.status) {
+        patch.status = body.status;
+        securityEvent = {
+          title: body.status === 'suspended' ? 'Account suspended by Platform Admin' : 'Account reactivated by Platform Admin',
+          summary: `${auth.user.name} (${auth.user.email}) changed your MEETLE account status to ${body.status}.`,
+          severity: body.status === 'suspended' ? 'critical' : 'info',
+        };
+      }
+    }
+    if (typeof body.mfaEnabled === 'boolean' && body.mfaEnabled !== target.mfaEnabled) {
+      patch.mfaEnabled = body.mfaEnabled;
+      if (!securityEvent) {
+        securityEvent = {
+          title: body.mfaEnabled ? 'Email OTP MFA enabled by Platform Admin' : 'Email OTP MFA disabled by Platform Admin',
+          summary: `${auth.user.name} (${auth.user.email}) ${body.mfaEnabled ? 'enabled' : 'disabled'} Email OTP MFA on your account.`,
+          severity: body.mfaEnabled ? 'info' : 'warning',
+        };
+      }
+    }
+    if (typeof body.emailVerified === 'boolean' && body.emailVerified !== target.emailVerified) {
+      patch.emailVerified = body.emailVerified;
+    }
+    const updated = Object.keys(patch).length > 0 ? store.updateUser(target.id, patch) ?? target : target;
+    if (Object.keys(patch).length > 0) {
+      store.recordAudit({
+        tenantId: auth.tenantId,
+        actorUserId: auth.user.id,
+        actorEmail: auth.user.email,
+        actorRole: auth.role,
+        action: 'platform.user_updated',
+        targetType: 'user',
+        targetId: target.id,
+        summary: `Updated platform user ${target.email} (${Object.keys(patch).join(', ')})`,
+      });
+      if (securityEvent) {
+        const originTenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
+        await sendEdgeEmail(
+          env,
+          auth.tenantId,
+          target.email,
+          buildSecurityAlertEmail({
+            orgName: originTenant.name,
+            eventTitle: securityEvent.title,
+            summary: securityEvent.summary,
+            actorEmail: auth.user.email,
+            severity: securityEvent.severity,
+            actionUrl: `${origin}/login`,
+            actionLabel: 'Open MEETLE',
+            brandColor: originTenant.brandColor,
+          }),
+        );
+      }
+    }
+    return json({ user: toSafeUser(updated) });
+  }
+
+  if (routeParts[0] === 'platform' && routeParts[1] === 'users' && routeParts[2] && routeParts[3] === 'role' && method === 'PATCH') {
+    if (auth.role !== 'super_admin') return json({ error: 'Super Admin platform privileges are required.' }, 403);
+    const userId = decodeURIComponent(routeParts[2]);
+    const target = store.getUserById(userId);
+    if (!target) return json({ error: 'User not found' }, 404);
+    const body = await readJson(request);
+    const tenantId = sanitizeString(body.tenantId, 100);
+    const roleRaw = sanitizeString(body.role, 32) as Role;
+    const targetTenant = tenantId ? store.getTenantById(tenantId) : null;
+    if (!targetTenant) return json({ error: 'Target workspace not found' }, 404);
+    if (!ALL_ROLES.includes(roleRaw)) return json({ error: 'Invalid role selected' }, 400);
+    if (target.id === auth.user.id && tenantId === auth.tenantId && roleRaw !== 'super_admin') {
+      return json({ error: 'You cannot demote your own Super Admin role.' }, 400);
+    }
+    const existingMembership = store.getMembership(target.id, tenantId);
+    const membership = existingMembership
+      ? store.updateMembershipRole(existingMembership.id, tenantId, roleRaw)
+      : store.addMembership(target.id, tenantId, roleRaw);
+    store.recordAudit({
+      tenantId,
+      actorUserId: auth.user.id,
+      actorEmail: auth.user.email,
+      actorRole: auth.role,
+      action: 'platform.role_updated',
+      targetType: 'member',
+      targetId: target.id,
+      summary: `Set ${target.email} role to ${ROLE_META[roleRaw].label} in ${targetTenant.name}`,
+    });
+    await sendEdgeEmail(
+      env,
+      tenantId,
+      target.email,
+      buildSecurityAlertEmail({
+        orgName: targetTenant.name,
+        eventTitle: `Role updated to ${ROLE_META[roleRaw].label}`,
+        summary: `${auth.user.name} (${auth.user.email}) updated your role in ${targetTenant.name} to ${ROLE_META[roleRaw].label}.`,
+        actorEmail: auth.user.email,
+        severity: roleRaw === 'super_admin' || roleRaw === 'org_admin' ? 'warning' : 'info',
+        actionUrl: `${origin}/dashboard`,
+        actionLabel: 'Open Workspace',
+        brandColor: targetTenant.brandColor,
+      }),
+    );
+    return json({ membership });
+  }
+
+  if (routeParts[0] === 'platform' && routeParts[1] === 'tenants' && routeParts[2] && method === 'PATCH') {
+    if (auth.role !== 'super_admin') return json({ error: 'Super Admin platform privileges are required.' }, 403);
+    const tenantId = decodeURIComponent(routeParts[2]);
+    const existing = store.getTenantById(tenantId);
+    if (!existing) return json({ error: 'Workspace not found' }, 404);
+    const body = await readJson(request);
+    const patch: Record<string, unknown> = {};
+    if (typeof body.name === 'string' && body.name.trim()) patch.name = sanitizeString(body.name, 120);
+    if (body.plan === 'starter' || body.plan === 'business' || body.plan === 'enterprise') patch.plan = body.plan;
+    if (typeof body.mfaRequired === 'boolean') patch.mfaRequired = body.mfaRequired;
+    if (typeof body.ssoEnforced === 'boolean') patch.ssoEnforced = body.ssoEnforced;
+    if (typeof body.brandColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(body.brandColor)) {
+      patch.brandColor = body.brandColor;
+    }
+    const updated = store.updateTenant(tenantId, patch);
+    store.recordAudit({
+      tenantId,
+      actorUserId: auth.user.id,
+      actorEmail: auth.user.email,
+      actorRole: auth.role,
+      action: 'platform.tenant_updated',
+      targetType: 'tenant',
+      targetId: tenantId,
+      summary: `Updated workspace "${existing.name}" (${Object.keys(patch).join(', ') || 'no changes'})`,
+    });
+    return json({ tenant: updated });
   }
 
   if (routePath === '/meetings/generate' && method === 'POST') {

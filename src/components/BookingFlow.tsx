@@ -43,6 +43,7 @@ import { buildCalendarLinks, downloadBookingIcs } from '../lib/calendar.ts';
 import { getPlatformMeta, isHttpUrl, PLATFORM_LIST } from '../lib/platforms.ts';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge.tsx';
 import { Avatar } from './Avatar.tsx';
+import { MeetleSuccessSvg } from './MeetleIcons.tsx';
 import {
   GoogleCalendarIcon,
   IcsFileIcon,
@@ -266,9 +267,7 @@ export function BookingFlow({
     return (
       <section className="pop mx-auto max-w-2xl rounded-[28px] border border-[var(--line)] bg-[var(--surface)] p-6 shadow-[var(--shadow)] sm:p-9">
         <div className="flex items-center gap-3">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)]">
-            <Check size={28} strokeWidth={3} />
-          </div>
+          <MeetleSuccessSvg size={58} />
           <div>
             <h2 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
               You&apos;re booked, {confirmedBooking.name.split(' ')[0]}.

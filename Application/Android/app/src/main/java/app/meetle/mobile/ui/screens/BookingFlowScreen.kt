@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.meetle.mobile.data.*
 import app.meetle.mobile.ui.components.MeetleCard
+import app.meetle.mobile.ui.components.MeetleSuccessCheck
 import app.meetle.mobile.ui.components.PlatformBadge
 import app.meetle.mobile.ui.state.MeetleUiState
 import app.meetle.mobile.ui.state.MeetleViewModel
@@ -60,7 +61,10 @@ fun BookingFlowScreen(state: MeetleUiState, vm: MeetleViewModel) {
         val activeBooking = confirmed
         if (activeBooking != null) {
             MeetleCard(contentPadding = 20.dp) {
-                Text("Meeting confirmed", style = MaterialTheme.typography.titleLarge, color = palette.accent)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MeetleSuccessCheck(size = 50.dp)
+                    Text("Meeting confirmed", style = MaterialTheme.typography.titleLarge, color = palette.accent)
+                }
                 Spacer(Modifier.height(6.dp))
                 Text("${activeBooking.eventTitle} with ${activeBooking.name}", fontWeight = FontWeight.Bold)
                 Text(
@@ -204,12 +208,19 @@ fun BookingFlowScreen(state: MeetleUiState, vm: MeetleViewModel) {
                         onConfirmed = { confirmed = it },
                     )
                 },
-                enabled = state.reschedulingBooking != null || (name.isNotBlank() && email.isNotBlank()),
+                enabled = !state.isSaving && (state.reschedulingBooking != null || (name.isNotBlank() && email.isNotBlank())),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentInk),
                 shape = RoundedCornerShape(12.dp),
             ) {
-                Text(if (state.reschedulingBooking == null) "Confirm booking" else "Save new time", fontWeight = FontWeight.Bold)
+                Text(
+                    when {
+                        state.isSaving -> "Saving…"
+                        state.reschedulingBooking == null -> "Confirm booking"
+                        else -> "Save new time"
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }

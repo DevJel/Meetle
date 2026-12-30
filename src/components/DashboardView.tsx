@@ -13,13 +13,14 @@ import {
   Mail,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   Trash2,
   Users,
   Video,
 } from 'lucide-react';
-import { IcsFileIcon } from './MeetleIcons.tsx';
+import { IcsFileIcon, MeetleEmptyCalendarSvg } from './MeetleIcons.tsx';
 import type { Booking, EventType, PlatformId, Settings } from '../types/meetle.ts';
 import { formatLongDate, formatTime12h, toDateKey } from '../lib/dates.ts';
 import { buildCalendarLinks, downloadBookingIcs } from '../lib/calendar.ts';
@@ -46,6 +47,8 @@ export function DashboardView({
   eventTypes,
   settings,
   canManageEvents = true,
+  isRefreshing = false,
+  onRefresh,
   onReschedule,
   onCancel,
   onCopy,
@@ -61,6 +64,8 @@ export function DashboardView({
   eventTypes: EventType[];
   settings: Settings;
   canManageEvents?: boolean;
+  isRefreshing?: boolean;
+  onRefresh?: () => void;
   onReschedule: (booking: Booking) => void;
   onCancel: (booking: Booking) => void;
   onCopy: (text: string, message: string) => void;
@@ -221,6 +226,17 @@ export function DashboardView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {onRefresh && (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              className={`${secondaryBtn} disabled:opacity-60`}
+              onClick={onRefresh}
+              aria-label="Refresh dashboard"
+            >
+              <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} /> Refresh
+            </button>
+          )}
           {canManageEvents && (
             <button type="button" className={primaryBtn} onClick={onNewEvent}>
               <Plus size={14} /> New event
@@ -443,8 +459,8 @@ export function DashboardView({
           )}
 
           {filtered.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[var(--line)] bg-[var(--surface)] p-8 text-center sm:p-12">
-              <Calendar className="mx-auto text-[var(--muted)]" size={32} />
+            <div className="flex flex-col items-center rounded-2xl border border-dashed border-[var(--line)] bg-[var(--surface)] p-8 text-center sm:p-12">
+              <MeetleEmptyCalendarSvg size={76} />
               <h3 className="mt-3 text-base font-extrabold sm:text-lg">
                 No meetings match your filter
               </h3>

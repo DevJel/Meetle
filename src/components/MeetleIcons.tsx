@@ -326,3 +326,104 @@ export function ProfileSpotSvg({ size = 44, className = '' }: IconProps) {
     </svg>
   );
 }
+
+/**
+ * Animated SVG loading indicator combining a subtle orbit arc and brand mark.
+ */
+export function MeetleAnimatedLoader({
+  size = 56,
+  label = 'Loading…',
+  className = '',
+}: IconProps & { label?: string }) {
+  return (
+    <div className={`inline-flex flex-col items-center gap-3 ${className}`} role="status" aria-live="polite">
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <circle cx="32" cy="32" r="27" stroke="var(--line)" strokeWidth="3" />
+        <circle cx="32" cy="32" r="27" stroke="var(--accent-soft)" strokeWidth="6" className="meetle-pulse-ring" />
+        <path
+          d="M32 5a27 27 0 0 1 24.5 15.6"
+          stroke="var(--accent)"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+          className="meetle-spin-slow"
+        />
+        <rect x="20" y="20" width="24" height="24" rx="7" fill="var(--accent)" />
+        <path
+          d="M26 27h12M26 27v11h12V27"
+          stroke="var(--accent-ink)"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M29.2 33.4l2 2 3.8-3.8"
+          stroke="var(--gold)"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+      {label && <span className="text-xs font-semibold text-[var(--muted)]">{label}</span>}
+    </div>
+  );
+}
+
+/**
+ * Animated SVG success confirmation checkmark with stroke-draw reveal.
+ */
+export function MeetleSuccessSvg({ size = 56, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill="var(--accent-soft)" className="meetle-pulse-ring" />
+      <circle cx="32" cy="32" r="24" fill="var(--accent)" />
+      <path
+        d="M21 32.5L28.5 40L43.5 24.5"
+        stroke="var(--accent-ink)"
+        strokeWidth="4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="meetle-draw-check"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Animated SVG empty-state illustration for calendars, meetings, and notifications.
+ */
+export function MeetleEmptyCalendarSvg({ size = 76, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 88 88" fill="none" className={`meetle-float ${className}`} aria-hidden="true">
+      <circle cx="44" cy="46" r="34" fill="var(--accent-soft)" opacity="0.65" />
+      <rect x="20" y="24" width="48" height="44" rx="10" fill="var(--surface)" stroke="var(--line)" strokeWidth="2" />
+      <path d="M20 35h48" stroke="var(--line)" strokeWidth="2" />
+      <path d="M32 19v9M56 19v9" stroke="var(--accent)" strokeWidth="3" strokeLinecap="round" />
+      <rect x="30" y="43" width="8" height="6" rx="2" fill="var(--surface2)" />
+      <rect x="42" y="43" width="8" height="6" rx="2" fill="var(--accent-soft)" />
+      <rect x="54" y="43" width="4" height="6" rx="2" fill="var(--surface2)" />
+      <rect x="30" y="54" width="16" height="5" rx="2.5" fill="var(--surface2)" />
+      <circle cx="62" cy="60" r="10" fill="var(--accent)" />
+      <path d="M58 60h8M62 56v8" stroke="var(--accent-ink)" strokeWidth="2.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Clean error / retry shield SVG illustration.
+ */
+export function MeetleErrorShieldSvg({ size = 56, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill="var(--danger)" opacity="0.1" />
+      <path
+        d="M32 10l18 7.2V31c0 11.4-7.4 19.8-18 23.2C21.4 50.8 14 42.4 14 31V17.2L32 10z"
+        fill="var(--surface)"
+        stroke="var(--danger)"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      <path d="M32 23v12" stroke="var(--danger)" strokeWidth="3" strokeLinecap="round" />
+      <circle cx="32" cy="41.5" r="2.1" fill="var(--danger)" />
+    </svg>
+  );
+}

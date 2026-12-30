@@ -44,6 +44,16 @@ struct DashboardView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if let err = store.errorMessage {
+                    MeetleErrorBannerView(title: "Sync issue", message: err) {
+                        Task { await store.loadBootstrap() }
+                    }
+                }
+
+                if store.isLoading && store.bookings.isEmpty && store.eventTypes.isEmpty {
+                    MeetleAnimatedLoaderView(message: "Loading workspace…")
+                }
+
                 // KPI Strip
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                     kpiCard("Upcoming", upcoming.count, "\(store.bookings.count) total")
@@ -196,21 +206,12 @@ struct DashboardView: View {
             }
 
             if filtered.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "calendar")
-                        .font(.title)
-                        .foregroundStyle(MeetleTheme.muted)
-                    Text("No meetings match")
-                        .font(.headline.weight(.bold))
-                    Button("Book a meeting", action: onGoBook)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(MeetleTheme.accent, in: RoundedRectangle(cornerRadius: 10))
-                        .foregroundStyle(MeetleTheme.accentInk)
-                }
-                .frame(maxWidth: .infinity)
-                .meetleCard(padding: 28)
+                MeetleEmptyCalendarView(
+                    title: "No meetings match",
+                    subtitle: "Adjust your filters or schedule a new meeting.",
+                    actionTitle: "Book a meeting",
+                    action: onGoBook
+                )
             } else {
                 ForEach(filtered) { booking in
                     bookingCard(booking)
@@ -404,6 +405,8 @@ struct EventEditorSheet: View {
     @State private var price = "Free"
     @State private var platform: PlatformId = .msTeams
     @State private var active = true
+    @State private var saving = false
+    @State private var deleting = false
 
     var body: some View {
         NavigationStack {
@@ -427,6 +430,19 @@ struct EventEditorSheet: View {
                     }
                     Toggle("Active on booking page", isOn: $active)
                 }
+                if let initial {
+                    Section {
+                        Button(deleting ? "Deleting…" : "Delete event type", role: .destructive) {
+                            Task {
+                                deleting = true
+                                let ok = await store.deleteEventType(initial)
+                                deleting = false
+                                if ok { dismiss() }
+                            }
+                        }
+                        .disabled(deleting || saving)
+                    }
+                }
             }
             .navigationTitle(initial == nil ? "New Event" : "Edit Event")
             .toolbar {
@@ -434,8 +450,10 @@ struct EventEditorSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(saving ? "Saving…" : "Save") {
                         Task {
+                            saving = true
+                            defer { saving = false }
                             let slug = title.lowercased().replacingOccurrences(of: " ", with: "-")
                             let ev = EventType(
                                 id: initial?.id ?? "ev-\(UUID().uuidString.prefix(8))",
@@ -455,7 +473,7 @@ struct EventEditorSheet: View {
                             }
                         }
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(saving || deleting || title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             .onAppear {

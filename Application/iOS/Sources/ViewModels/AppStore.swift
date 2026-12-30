@@ -6,6 +6,11 @@ final class AppStore: ObservableObject {
     let api = MeetleAPI()
 
     @Published var isLoading = false
+    @Published var isSaving = false
+    @Published var loadingNotifications = false
+    @Published var notificationsError: String?
+    @Published var loadingAdmin = false
+    @Published var adminError: String?
     @Published var setupRequired = false
     @Published var authUser: SafeUser?
     @Published var activeTenant: Tenant?
@@ -32,6 +37,24 @@ final class AppStore: ObservableObject {
 
     @Published var reschedulingBooking: Booking?
 
+    init() {
+        api.onUnauthorized = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.authUser != nil else { return }
+                self.api.setToken(nil)
+                self.authUser = nil
+                self.activeRole = nil
+                self.memberships = []
+                self.unreadNotifications = 0
+                self.notifications = []
+                self.teamMembers = []
+                self.teamInvites = []
+                self.auditLogs = []
+                self.showToast("Session expired. Please sign in again.")
+            }
+        }
+    }
+
     var publicBookingURL: String {
         let origin = api.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let handle = settings?.profile.handle ?? activeTenant?.slug ?? "host"
@@ -50,6 +73,7 @@ final class AppStore: ObservableObject {
 
     func loadBootstrap() async {
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
         do {
             let data = try await api.bootstrap()
@@ -109,6 +133,8 @@ final class AppStore: ObservableObject {
 
     func saveAvailability() async {
         guard let settings else { return }
+        isSaving = true
+        defer { isSaving = false }
         do {
             let payload = StoredSettingsPayload(settings: settings, hours: hours, blocked: blocked, timezone: timezone)
             let saved = try await api.saveSettings(payload)
@@ -124,6 +150,8 @@ final class AppStore: ObservableObject {
 
     func saveSettings() async {
         guard let settings else { return }
+        isSaving = true
+        defer { isSaving = false }
         do {
             let payload = StoredSettingsPayload(settings: settings, hours: hours, blocked: blocked, timezone: timezone)
             let saved = try await api.saveSettings(payload)
@@ -167,6 +195,18 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func deleteEventType(_ event: EventType) async -> Bool {
+        do {
+            try await api.deleteEventType(id: event.id)
+            eventTypes.removeAll { $0.id == event.id }
+            showToast("Event type deleted")
+            return true
+        } catch {
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
     func cancelBooking(_ booking: Booking) async {
         do {
             try await api.deleteBooking(id: booking.id)
@@ -188,47 +228,126 @@ final class AppStore: ObservableObject {
     }
 
     func loadNotifications() async {
+        loadingNotifications = true
+        notificationsError = nil
+        defer { loadingNotifications = false }
         do {
             let res = try await api.fetchNotifications()
             notifications = res.notifications
             unreadNotifications = res.unreadCount
         } catch {
-            showToast(error.localizedDescription)
+            notificationsError = error.localizedDescription
         }
     }
 
     func markRead(_ item: NotificationItem) async {
-        if let idx = notifications.firstIndex(where: { $0.id == item.id }) {
-            notifications[idx].read = true
-        }
-        if let res = try? await api.markNotificationRead(id: item.id) {
+        guard let idx = notifications.firstIndex(where: { $0.id == item.id }) else { return }
+        let prev = notifications[idx].read
+        notifications[idx].read = true
+        do {
+            let res = try await api.markNotificationRead(id: item.id)
             unreadNotifications = res.unreadCount
+        } catch {
+            notifications[idx].read = prev
+            showToast(error.localizedDescription)
         }
     }
 
     func markAllRead() async {
+        let snapshot = notifications
         notifications = notifications.map { n in
             var copy = n
             copy.read = true
             return copy
         }
-        if let res = try? await api.markAllNotificationsRead() {
+        do {
+            let res = try await api.markAllNotificationsRead()
             unreadNotifications = res.unreadCount
             showToast("All notifications marked read")
+        } catch {
+            notifications = snapshot
+            showToast(error.localizedDescription)
         }
     }
 
     func loadAdminData() async {
         guard let role = activeRole else { return }
-        if role.canManageTeam, let team = try? await api.fetchTeam() {
-            teamMembers = team.members
-            teamInvites = team.invites
+        loadingAdmin = true
+        adminError = nil
+        defer { loadingAdmin = false }
+        var errors: [String] = []
+        if role.canManageTeam {
+            do {
+                let team = try await api.fetchTeam()
+                teamMembers = team.members
+                teamInvites = team.invites
+            } catch {
+                errors.append(error.localizedDescription)
+            }
         }
-        if let ts = try? await api.fetchTenants() {
+        do {
+            let ts = try await api.fetchTenants()
             tenants = ts.tenants
+        } catch {
+            errors.append(error.localizedDescription)
         }
-        if role.canReadAudit, let logs = try? await api.fetchAuditLogs() {
-            auditLogs = logs.logs
+        if role.canReadAudit {
+            do {
+                let logs = try await api.fetchAuditLogs()
+                auditLogs = logs.logs
+            } catch {
+                errors.append(error.localizedDescription)
+            }
+        }
+        if let first = errors.first {
+            adminError = first
+        }
+    }
+
+    func revokeInvite(_ invite: TeamInvite) async {
+        do {
+            try await api.revokeInvite(id: invite.id)
+            teamInvites.removeAll { $0.id == invite.id }
+            showToast("Invite revoked")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func updateMemberRole(member: TeamMember, role: UserRole) async {
+        do {
+            try await api.updateMemberRole(membershipId: member.membershipId, role: role)
+            if let idx = teamMembers.firstIndex(where: { $0.membershipId == member.membershipId }) {
+                teamMembers[idx].role = role
+            }
+            showToast("Updated \(member.name) to \(role.label)")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func removeMember(_ member: TeamMember) async {
+        do {
+            try await api.removeMember(membershipId: member.membershipId)
+            teamMembers.removeAll { $0.membershipId == member.membershipId }
+            showToast("Removed \(member.name)")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func updateCurrentTenant(name: String? = nil, mfaRequired: Bool? = nil, ssoEnforced: Bool? = nil) async {
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let res = try await api.updateCurrentTenant(name: name, mfaRequired: mfaRequired, ssoEnforced: ssoEnforced)
+            activeTenant = res.tenant
+            if let idx = tenants.firstIndex(where: { $0.id == res.tenant.id }) {
+                tenants[idx] = res.tenant
+            }
+            showToast("Workspace policy saved")
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 

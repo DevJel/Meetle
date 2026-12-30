@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Bell,
   Building2,
   Calendar,
@@ -32,7 +33,7 @@ import {
   createDefaultSettingsPayload,
   DEFAULT_EVENT_TYPES,
 } from './lib/defaults.ts';
-import { api, copyText, setAuthToken } from './lib/api.ts';
+import { api, copyText, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { makeId, toDateKey, toSlug } from './lib/dates.ts';
 import { getPlatformMeta } from './lib/platforms.ts';
 import { hasPermission, ROLE_META } from './lib/rbac.ts';
@@ -44,11 +45,16 @@ import { AvailabilityView } from './components/AvailabilityView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { NotificationsView } from './components/NotificationsView.tsx';
 import { AdminConsole } from './components/AdminConsole.tsx';
+import { PlatformAdminView } from './components/PlatformAdminView.tsx';
 import { EventTypeModal } from './components/EventTypeModal.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 import { ShareEmbedModal } from './components/ShareEmbedModal.tsx';
 import { Avatar } from './components/Avatar.tsx';
-import { MeetleLogoMark } from './components/MeetleIcons.tsx';
+import {
+  MeetleAnimatedLoader,
+  MeetleErrorShieldSvg,
+  MeetleLogoMark,
+} from './components/MeetleIcons.tsx';
 
 type AppRoute =
   | 'landing'
@@ -59,7 +65,8 @@ type AppRoute =
   | 'profile'
   | 'settings'
   | 'notifications'
-  | 'admin';
+  | 'admin'
+  | 'platform_admin';
 
 const PROTECTED_ROUTES: Set<AppRoute> = new Set([
   'dashboard',
@@ -68,6 +75,7 @@ const PROTECTED_ROUTES: Set<AppRoute> = new Set([
   'settings',
   'notifications',
   'admin',
+  'platform_admin',
 ]);
 
 function parseRoute(pathname: string, search: string): AppRoute {
@@ -95,6 +103,9 @@ function parseRoute(pathname: string, search: string): AppRoute {
       return 'notifications';
     case '/admin':
       return 'admin';
+    case '/platform-admin':
+    case '/super-admin':
+      return 'platform_admin';
     default:
       return 'landing';
   }
@@ -140,6 +151,10 @@ export default function App() {
   const [timezone, setTimezone] = useState<string>(defaults.timezone);
   const [liveProviders, setLiveProviders] = useState<Record<string, boolean>>({});
   const [storageMode, setStorageMode] = useState<'memory' | 'd1' | 'kv'>('memory');
+  const [bootLoading, setBootLoading] = useState<boolean>(true);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [savingSettings, setSavingSettings] = useState<boolean>(false);
 
   const [selectedEvent, setSelectedEvent] = useState<EventType | null>(null);
   const [reschedulingBooking, setReschedulingBooking] = useState<Booking | null>(null);
@@ -221,10 +236,12 @@ export default function App() {
     return true;
   }
 
-  async function refreshBootstrap(hostSlug?: string) {
+  async function refreshBootstrap(hostSlug?: string, isManualRefresh = false) {
+    if (isManualRefresh) setRefreshing(true);
+    setBootError(null);
     try {
       const data = await api.bootstrap(hostSlug);
-      if (data.eventTypes?.length) setEventTypes(data.eventTypes);
+      if (data.eventTypes) setEventTypes(data.eventTypes);
       if (data.bookings) setBookings(data.bookings);
       if (data.settingsPayload) {
         setSettings(data.settingsPayload.settings);
@@ -241,10 +258,29 @@ export default function App() {
         setUnreadNotifications(data.unreadNotifications);
       }
       return data;
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load workspace data.';
+      setBootError(msg);
+      if (isManualRefresh) toast(msg);
       return null;
+    } finally {
+      setBootLoading(false);
+      if (isManualRefresh) setRefreshing(false);
     }
   }
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthToken(null);
+      setAuthUser(null);
+      setActiveRole(null);
+      setMemberships([]);
+      setUnreadNotifications(0);
+      toast('Your session expired. Please sign in again.');
+      navigate('/login', true);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [navigate]);
 
   useEffect(() => {
     try {
@@ -338,6 +374,7 @@ export default function App() {
     toastMessage?: string,
   ) {
     if (!requireSignIn('Sign in to save workspace changes')) return;
+    setSavingSettings(true);
     try {
       const saved = await api.saveSettings({
         settings: nextSettings,
@@ -352,6 +389,8 @@ export default function App() {
       if (toastMessage) toast(toastMessage);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not save settings');
+    } finally {
+      setSavingSettings(false);
     }
   }
 
@@ -568,21 +607,42 @@ export default function App() {
     settings: 'Settings',
     notifications: 'Alerts',
     admin: 'Admin',
+    platform_admin: 'Platform Admin',
   };
 
-  const navItems: Array<{ key: AppRoute; label: string; Icon: typeof Calendar; badge?: number }> = [
-    { key: 'dashboard', label: 'Dashboard', Icon: LayoutList, badge: upcomingCount || undefined },
-    { key: 'book', label: 'Book Page', Icon: Calendar },
-    { key: 'availability', label: 'Availability', Icon: Clock },
-    { key: 'notifications', label: 'Alerts', Icon: Bell, badge: unreadNotifications || undefined },
+  const navItems: Array<{ key: AppRoute; path: string; label: string; Icon: typeof Calendar; badge?: number }> = [
+    { key: 'dashboard', path: '/dashboard', label: 'Dashboard', Icon: LayoutList, badge: upcomingCount || undefined },
+    { key: 'book', path: '/book', label: 'Book Page', Icon: Calendar },
+    { key: 'availability', path: '/availability', label: 'Availability', Icon: Clock },
+    { key: 'notifications', path: '/notifications', label: 'Alerts', Icon: Bell, badge: unreadNotifications || undefined },
     ...(hasPermission(activeRole, 'settings:manage')
-      ? [{ key: 'settings' as AppRoute, label: 'Settings', Icon: SettingsIcon }]
+      ? [{ key: 'settings' as AppRoute, path: '/settings', label: 'Settings', Icon: SettingsIcon }]
       : []),
-    { key: 'admin', label: 'Admin', Icon: Shield },
-    { key: 'profile', label: 'Profile', Icon: User },
+    ...(activeRole === 'super_admin'
+      ? [{ key: 'platform_admin' as AppRoute, path: '/platform-admin', label: 'Platform Admin', Icon: Activity }]
+      : []),
+    { key: 'admin', path: '/admin', label: 'Admin', Icon: Shield },
+    { key: 'profile', path: '/profile', label: 'Profile', Icon: User },
   ];
 
-  const mainContent = (
+  const mainContent = bootLoading && route === 'book' ? (
+    <div className="flex min-h-[50vh] items-center justify-center">
+      <MeetleAnimatedLoader size={64} label="Loading booking page…" />
+    </div>
+  ) : bootError && (route === 'dashboard' || route === 'book') ? (
+    <div className="mx-auto flex max-w-md flex-col items-center rounded-2xl border border-[var(--danger)]/30 bg-[var(--surface)] p-8 text-center">
+      <MeetleErrorShieldSvg size={56} />
+      <h2 className="mt-4 text-lg font-extrabold">Unable to connect</h2>
+      <p className="mt-1 text-sm text-[var(--muted)]">{bootError}</p>
+      <button
+        type="button"
+        onClick={() => void refreshBootstrap(undefined, true)}
+        className="mt-5 rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition hover:opacity-90"
+      >
+        Retry
+      </button>
+    </div>
+  ) : (
     <>
       {route === 'book' && (
         <BookingFlow
@@ -645,6 +705,8 @@ export default function App() {
           eventTypes={eventTypes}
           settings={settings}
           canManageEvents={canManageEvents}
+          isRefreshing={refreshing}
+          onRefresh={() => void refreshBootstrap(undefined, true)}
           onReschedule={handleStartReschedule}
           onCancel={(b) => void handleCancelBooking(b)}
           onCopy={handleCopy}
@@ -676,6 +738,7 @@ export default function App() {
           hours={hours}
           blocked={blocked}
           timezone={timezone}
+          saving={savingSettings}
           onChangeHours={setHours}
           onChangeBlocked={setBlocked}
           onSave={() => saveSettingsPayload(settings, hours, blocked, timezone, 'Availability saved')}
@@ -714,6 +777,7 @@ export default function App() {
           timezone={timezone}
           liveProviders={liveProviders}
           storageMode={storageMode}
+          saving={savingSettings}
           onChangeSettings={setSettings}
           onSave={() => saveSettingsPayload(settings, hours, blocked, timezone, 'Settings saved')}
           onCopy={handleCopy}
@@ -746,6 +810,32 @@ export default function App() {
           onCopy={handleCopy}
           onToast={toast}
         />
+      )}
+
+      {route === 'platform_admin' && authUser && activeTenant && (
+        activeRole === 'super_admin' ? (
+          <PlatformAdminView
+            currentUserId={authUser.id}
+            activeTenantId={activeTenant.id}
+            onSwitchTenant={handleSwitchTenant}
+            onToast={toast}
+          />
+        ) : (
+          <div className="mx-auto flex max-w-md flex-col items-center rounded-2xl border border-[var(--danger)]/30 bg-[var(--surface)] p-8 text-center">
+            <MeetleErrorShieldSvg size={56} />
+            <h2 className="mt-4 text-lg font-extrabold">Super Admin access required</h2>
+            <p className="mt-1 text-sm text-[var(--muted)]">
+              The Platform Control Plane is restricted to Super Administrators with global privileges.
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard')}
+              className="mt-5 rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition hover:opacity-90"
+            >
+              Back to Dashboard
+            </button>
+          </div>
+        )
       )}
     </>
   );
@@ -796,16 +886,19 @@ export default function App() {
             </div>
 
             <nav className="flex-1 space-y-1 p-3" aria-label="Workspace navigation">
-              {navItems.map(({ key, label, Icon, badge }) => {
+              {navItems.map(({ key, path, label, Icon, badge }) => {
                 const active = route === key;
+                const isPlatform = key === 'platform_admin';
                 return (
                   <button
                     key={key}
                     type="button"
-                    onClick={() => navigate(`/${key}`)}
+                    onClick={() => navigate(path)}
                     className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
                       active
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        ? isPlatform
+                          ? 'bg-[#7c3aed]/12 text-[#7c3aed]'
+                          : 'bg-[var(--accent-soft)] text-[var(--accent)]'
                         : 'text-[var(--muted)] hover:bg-[var(--surface2)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -937,16 +1030,18 @@ export default function App() {
                 className="flex gap-1 overflow-x-auto border-t border-[var(--line)] bg-[var(--bg)] px-3 py-2 sm:px-6"
                 aria-label="Mobile navigation"
               >
-                {navItems.map(({ key, label, Icon, badge }) => {
+                {navItems.map(({ key, path, label, Icon, badge }) => {
                   const active = route === key;
                   return (
                     <button
                       key={key}
                       type="button"
-                      onClick={() => navigate(`/${key}`)}
+                      onClick={() => navigate(path)}
                       className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                         active
-                          ? 'bg-[var(--ink)] text-[var(--bg)]'
+                          ? key === 'platform_admin'
+                            ? 'bg-[#7c3aed] text-white'
+                            : 'bg-[var(--ink)] text-[var(--bg)]'
                           : 'text-[var(--muted)] hover:text-[var(--ink)]'
                       }`}
                     >

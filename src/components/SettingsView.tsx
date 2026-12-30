@@ -39,6 +39,7 @@ export function SettingsView({
   timezone,
   liveProviders,
   storageMode,
+  saving = false,
   onChangeSettings,
   onSave,
   onCopy,
@@ -53,6 +54,7 @@ export function SettingsView({
   timezone: string;
   liveProviders: Record<string, boolean>;
   storageMode: 'memory' | 'd1' | 'kv';
+  saving?: boolean;
   onChangeSettings: (next: Settings) => void;
   onSave: () => Promise<void>;
   onCopy: (text: string, message: string) => void;
@@ -436,8 +438,13 @@ export function SettingsView({
             />
           </div>
         </div>
-        <button type="button" className={`${primaryBtn} mt-5 px-7 py-3`} onClick={() => void onSave()}>
-          Save settings
+        <button
+          type="button"
+          disabled={saving}
+          className={`${primaryBtn} mt-5 px-7 py-3 disabled:opacity-60`}
+          onClick={() => void onSave()}
+        >
+          {saving ? 'Saving…' : 'Save settings'}
         </button>
       </div>
 

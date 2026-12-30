@@ -13,6 +13,7 @@ export function AvailabilityView({
   hours,
   blocked,
   timezone,
+  saving = false,
   onChangeHours,
   onChangeBlocked,
   onSave,
@@ -21,6 +22,7 @@ export function AvailabilityView({
   hours: DayAvailability[];
   blocked: string[];
   timezone: string;
+  saving?: boolean;
   onChangeHours: (next: DayAvailability[]) => void;
   onChangeBlocked: (next: string[]) => void;
   onSave: () => Promise<void>;
@@ -178,10 +180,11 @@ export function AvailabilityView({
       <div className="flex justify-end">
         <button
           type="button"
-          className={`${primaryBtn} w-full px-7 py-3 sm:w-auto`}
+          disabled={saving}
+          className={`${primaryBtn} w-full px-7 py-3 disabled:opacity-60 sm:w-auto`}
           onClick={() => void onSave()}
         >
-          Save availability
+          {saving ? 'Saving…' : 'Save availability'}
         </button>
       </div>
     </section>

@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.meetle.mobile.data.PlatformInfo
 import app.meetle.mobile.data.RbacHelper
 import app.meetle.mobile.ui.components.AvatarCircle
 import app.meetle.mobile.ui.components.MeetleCard
@@ -40,6 +42,17 @@ fun ProfileSettingsScreen(
     var handle by remember(state.settings.profile.handle) { mutableStateOf(state.settings.profile.handle) }
     var tagline by remember(state.settings.profile.tagline) { mutableStateOf(state.settings.profile.tagline) }
     var bio by remember(state.settings.profile.bio) { mutableStateOf(state.settings.profile.bio) }
+
+    var defaultProvider by remember(state.settings.defaultProvider) { mutableStateOf(state.settings.defaultProvider) }
+    var autoGenerateLinks by remember(state.settings.autoGenerateLinks) { mutableStateOf(state.settings.autoGenerateLinks) }
+    var allowGuestChoice by remember(state.settings.allowGuestPlatformChoice) { mutableStateOf(state.settings.allowGuestPlatformChoice) }
+    var buffer by remember(state.settings.buffer) { mutableStateOf(state.settings.buffer.toString()) }
+    var minNotice by remember(state.settings.minNotice) { mutableStateOf(state.settings.minNotice.toString()) }
+    var maxPerDay by remember(state.settings.maxPerDay) { mutableStateOf(state.settings.maxPerDay.toString()) }
+    var gcalSync by remember(state.settings.gcalSync) { mutableStateOf(state.settings.gcalSync) }
+    var outlookSync by remember(state.settings.outlookSync) { mutableStateOf(state.settings.outlookSync) }
+    var remind24 by remember(state.settings.remind24) { mutableStateOf(state.settings.remind24) }
+    var remind1 by remember(state.settings.remind1) { mutableStateOf(state.settings.remind1) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -89,10 +102,11 @@ fun ProfileSettingsScreen(
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = { vm.updateProfile(name.trim(), title.trim(), avatarUrl, handle.trim(), tagline.trim(), bio.trim()) },
+                enabled = !state.isSaving,
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentInk),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Save profile", fontWeight = FontWeight.Bold) }
+            ) { Text(if (state.isSaving) "Saving…" else "Save profile", fontWeight = FontWeight.Bold) }
         }
 
         if (state.memberships.size > 1) {
@@ -114,6 +128,74 @@ fun ProfileSettingsScreen(
                     }
                 }
             }
+        }
+
+        MeetleCard {
+            Text("Scheduling Rules", fontWeight = FontWeight.Bold, color = palette.ink)
+            Spacer(Modifier.height(8.dp))
+            Text("Default platform", fontSize = 12.sp, color = palette.muted)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PlatformInfo.entries.forEach { p ->
+                    FilterChip(
+                        selected = defaultProvider == p.id,
+                        onClick = { defaultProvider = p.id },
+                        label = { Text(p.shortLabel, fontSize = 11.sp) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(value = buffer, onValueChange = { buffer = it }, label = { Text("Buffer (m)") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = minNotice, onValueChange = { minNotice = it }, label = { Text("Notice (h)") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = maxPerDay, onValueChange = { maxPerDay = it }, label = { Text("Max/day") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Auto-generate meeting links", fontSize = 13.sp)
+                Switch(checked = autoGenerateLinks, onCheckedChange = { autoGenerateLinks = it })
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Let guests choose platform", fontSize = 13.sp)
+                Switch(checked = allowGuestChoice, onCheckedChange = { allowGuestChoice = it })
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Google Calendar sync", fontSize = 13.sp)
+                Switch(checked = gcalSync, onCheckedChange = { gcalSync = it })
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Outlook Calendar sync", fontSize = 13.sp)
+                Switch(checked = outlookSync, onCheckedChange = { outlookSync = it })
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("24-hour reminder", fontSize = 13.sp)
+                Switch(checked = remind24, onCheckedChange = { remind24 = it })
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("1-hour reminder", fontSize = 13.sp)
+                Switch(checked = remind1, onCheckedChange = { remind1 = it })
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = {
+                    val updated = state.settings.copy(
+                        defaultProvider = defaultProvider,
+                        autoGenerateLinks = autoGenerateLinks,
+                        allowGuestPlatformChoice = allowGuestChoice,
+                        buffer = buffer.toIntOrNull()?.coerceIn(0, 120) ?: state.settings.buffer,
+                        minNotice = minNotice.toIntOrNull()?.coerceIn(0, 168) ?: state.settings.minNotice,
+                        maxPerDay = maxPerDay.toIntOrNull()?.coerceIn(1, 50) ?: state.settings.maxPerDay,
+                        gcalSync = gcalSync,
+                        outlookSync = outlookSync,
+                        remind24 = remind24,
+                        remind1 = remind1,
+                    )
+                    vm.saveSettingsPayload(updated, "Workspace preferences saved")
+                },
+                enabled = !state.isSaving,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentInk),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (state.isSaving) "Saving…" else "Save workspace preferences", fontWeight = FontWeight.Bold) }
         }
 
         MeetleCard {

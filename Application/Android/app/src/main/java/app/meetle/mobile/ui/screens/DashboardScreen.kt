@@ -25,7 +25,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.meetle.mobile.data.*
+import app.meetle.mobile.ui.components.MeetleAnimatedLoader
 import app.meetle.mobile.ui.components.MeetleCard
+import app.meetle.mobile.ui.components.MeetleEmptyState
+import app.meetle.mobile.ui.components.MeetleErrorBanner
 import app.meetle.mobile.ui.components.PlatformBadge
 import app.meetle.mobile.ui.state.MeetleUiState
 import app.meetle.mobile.ui.state.MeetleViewModel
@@ -88,8 +91,10 @@ fun DashboardScreen(
     if (showEventDialog) {
         EventEditorDialog(
             initial = editingEvent,
+            saving = state.isSaving,
             onDismiss = { showEventDialog = false },
             onSave = { ev, isNew -> vm.saveEventType(ev, isNew) { showEventDialog = false } },
+            onDelete = editingEvent?.let { ev -> { vm.deleteEventType(ev) { showEventDialog = false } } },
         )
     }
 
@@ -114,6 +119,9 @@ fun DashboardScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = { vm.refreshBootstrap() }, enabled = !state.isLoading) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", tint = palette.ink)
+                    }
                     IconButton(onClick = {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/csv"
@@ -132,6 +140,18 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+        }
+
+        state.bootError?.let { err ->
+            item {
+                MeetleErrorBanner(title = "Sync issue", message = err, onRetry = { vm.refreshBootstrap() })
+            }
+        }
+
+        if (state.isLoading && state.bookings.isEmpty() && state.eventTypes.isEmpty()) {
+            item {
+                MeetleAnimatedLoader(message = "Loading workspace…")
             }
         }
 
@@ -253,23 +273,12 @@ fun DashboardScreen(
 
                 if (filtered.isEmpty()) {
                     item {
-                        MeetleCard(contentPadding = 28.dp) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Icon(Icons.Outlined.Event, contentDescription = null, tint = palette.muted, modifier = Modifier.size(32.dp))
-                                Spacer(Modifier.height(8.dp))
-                                Text("No meetings match", style = MaterialTheme.typography.titleMedium)
-                                Spacer(Modifier.height(10.dp))
-                                Button(
-                                    onClick = onGoBook,
-                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentInk),
-                                ) {
-                                    Text("Book a meeting")
-                                }
-                            }
-                        }
+                        MeetleEmptyState(
+                            title = "No meetings match",
+                            subtitle = "Adjust your filters or schedule a new meeting.",
+                            actionLabel = "Book a meeting",
+                            onAction = onGoBook,
+                        )
                     }
                 } else {
                     items(filtered, key = { it.id }) { booking ->
@@ -423,9 +432,12 @@ private fun KpiCard(label: String, value: Int, hint: String, modifier: Modifier 
 @Composable
 private fun EventEditorDialog(
     initial: EventType?,
+    saving: Boolean,
     onDismiss: () -> Unit,
     onSave: (EventType, Boolean) -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
+    val palette = MeetlePalette.current
     var title by remember { mutableStateOf(initial?.title.orEmpty()) }
     var duration by remember { mutableStateOf((initial?.duration ?: 30).toString()) }
     var price by remember { mutableStateOf(initial?.price ?: "Free") }
@@ -445,11 +457,16 @@ private fun EventEditorDialog(
                     Text("Active")
                     Switch(checked = active, onCheckedChange = { active = it })
                 }
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete, enabled = !saving) {
+                        Text("Delete event type", color = palette.danger, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                enabled = title.isNotBlank(),
+                enabled = !saving && title.isNotBlank(),
                 onClick = {
                     val slug = title.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
                     val ev = (initial ?: EventType(id = "ev-${System.currentTimeMillis()}", title = title)).copy(
@@ -464,8 +481,8 @@ private fun EventEditorDialog(
                     )
                     onSave(ev, initial == null)
                 },
-            ) { Text("Save") }
+            ) { Text(if (saving) "Saving…" else "Save") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") } },
     )
 }

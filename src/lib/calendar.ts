@@ -55,18 +55,22 @@ export function buildIcsContent(
   booking: Booking,
   hostName = 'Jelvan Ricolcol',
   hostEmail = 'jelvan@meetle.app',
+  options?: { method?: 'PUBLISH' | 'REQUEST' | 'CANCEL'; status?: 'CONFIRMED' | 'CANCELLED'; sequence?: number },
 ): string {
   const { start, end } = getBookingStartEnd(booking);
   const platform = getPlatformMeta(booking.location);
   const joinLink = booking.meetingLink || booking.zoomLink || '';
+  const method = options?.method ?? 'PUBLISH';
+  const status = options?.status ?? 'CONFIRMED';
+  const sequence = options?.sequence ?? 0;
   const descriptionLines = [
     `Platform: ${platform.label}`,
-    `Join: ${joinLink}`,
+    status !== 'CANCELLED' ? `Join: ${joinLink}` : 'This meeting has been cancelled.',
   ];
-  if (booking.meetingId && booking.meetingId !== '—') {
+  if (status !== 'CANCELLED' && booking.meetingId && booking.meetingId !== '—') {
     descriptionLines.push(`Meeting ID: ${booking.meetingId}`);
   }
-  if (booking.passcode && booking.passcode !== '—') {
+  if (status !== 'CANCELLED' && booking.passcode && booking.passcode !== '—') {
     descriptionLines.push(`Passcode: ${booking.passcode}`);
   }
   if (booking.notes) {
@@ -79,12 +83,13 @@ export function buildIcsContent(
     'VERSION:2.0',
     'PRODID:-//MEETLE//Scheduling Platform//EN',
     'CALSCALE:GREGORIAN',
-    'METHOD:PUBLISH',
+    `METHOD:${method}`,
     'BEGIN:VEVENT',
     `UID:${escapeIcsText(booking.id)}@meetle.app`,
     `DTSTAMP:${toUtcStamp(new Date())}`,
     `DTSTART:${toUtcStamp(start)}`,
     `DTEND:${toUtcStamp(end)}`,
+    `SEQUENCE:${sequence}`,
     `SUMMARY:${escapeIcsText(`${booking.eventTitle} (${platform.shortLabel}) with ${hostName}`)}`,
     `DESCRIPTION:${escapeIcsText(descriptionLines.join('\n'))}`,
     `LOCATION:${escapeIcsText(isHttpUrl(joinLink) ? joinLink : platform.label)}`,
@@ -92,7 +97,7 @@ export function buildIcsContent(
     ...booking.guests.map(
       (guest) => `ATTENDEE;RSVP=TRUE:mailto:${escapeIcsText(guest)}`,
     ),
-    'STATUS:CONFIRMED',
+    `STATUS:${status}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ];

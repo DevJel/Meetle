@@ -170,10 +170,8 @@ struct BookingFlowView: View {
 
     private func confirmationCard(_ booking: Booking) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.title2)
-                    .foregroundStyle(MeetleTheme.accent)
+            HStack(spacing: 12) {
+                MeetleSuccessCheckView(size: 50)
                 Text("Meeting confirmed")
                     .font(.title3.weight(.extrabold))
             }

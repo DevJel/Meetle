@@ -4,11 +4,14 @@ import type {
   Booking,
   BootstrapResponse,
   EmailOutboxItem,
+  EmailTemplatePreview,
   EventType,
   GeneratedMeeting,
   MembershipWithTenant,
   NotificationItem,
+  PlatformActivityEntry,
   PlatformId,
+  PlatformOverview,
   Role,
   SafeUser,
   SmtpStatus,
@@ -20,6 +23,16 @@ import type {
 
 // Strictly in-memory session token (never stored in localStorage/sessionStorage).
 let memoryBearerToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
 
 export function setAuthToken(token: string | null) {
   memoryBearerToken = token;
@@ -29,6 +42,12 @@ export function getAuthToken(): string | null {
   return memoryBearerToken;
 }
 
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+const REQUEST_TIMEOUT_MS = 20_000;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
@@ -37,13 +56,32 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (memoryBearerToken) {
     headers.Authorization = `Bearer ${memoryBearerToken}`;
   }
-  const response = await fetch(path, {
-    ...init,
-    headers,
-  });
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers,
+      signal: init?.signal ?? controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('Request timed out. Please try again.', 408);
+    }
+    throw new ApiError('Unable to reach the server. Check your connection and try again.', 0);
+  } finally {
+    window.clearTimeout(timeout);
+  }
+
   const payload = (await response.json().catch(() => ({}))) as { error?: string } & T;
   if (!response.ok || payload.error) {
-    throw new Error(payload.error || `Request failed (${response.status})`);
+    if (response.status === 401 && memoryBearerToken && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/otp')) {
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(payload.error || `Request failed (${response.status})`, response.status);
   }
   return payload;
 }
@@ -344,6 +382,10 @@ export const api = {
     return request('/api/admin/email-outbox');
   },
 
+  adminEmailTemplates(): Promise<{ templates: EmailTemplatePreview[] }> {
+    return request('/api/admin/email-templates');
+  },
+
   adminSendTestEmail(to: string): Promise<{
     delivered: boolean;
     deliveryMode: string;
@@ -359,6 +401,46 @@ export const api = {
 
   adminAuditLogs(): Promise<{ logs: AuditLogEntry[] }> {
     return request('/api/admin/audit-logs');
+  },
+
+  // Global Super Admin — Platform Admin APIs
+  platformOverview(): Promise<PlatformOverview> {
+    return request('/api/platform/overview');
+  },
+
+  platformUpdateUser(
+    userId: string,
+    patch: { status?: 'active' | 'suspended'; mfaEnabled?: boolean; emailVerified?: boolean },
+  ): Promise<{ user: SafeUser }> {
+    return request(`/api/platform/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  platformUpdateUserRole(
+    userId: string,
+    tenantId: string,
+    role: Role,
+  ): Promise<{ ok: boolean }> {
+    return request(`/api/platform/users/${encodeURIComponent(userId)}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tenantId, role }),
+    });
+  },
+
+  platformUpdateTenant(
+    tenantId: string,
+    patch: { name?: string; plan?: Tenant['plan']; mfaRequired?: boolean; ssoEnforced?: boolean },
+  ): Promise<{ tenant: Tenant }> {
+    return request(`/api/platform/tenants/${encodeURIComponent(tenantId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  platformActivity(): Promise<{ activity: PlatformActivityEntry[] }> {
+    return request('/api/platform/activity');
   },
 };
 

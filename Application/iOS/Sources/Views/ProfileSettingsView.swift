@@ -80,7 +80,10 @@ struct ProfileSettingsView: View {
                     ))
                     .tint(MeetleTheme.accent)
                 }
-                if store.settings != nil {
+            }
+
+            if store.settings != nil {
+                Section("Scheduling Rules") {
                     Picker("Default platform", selection: Binding(
                         get: { store.settings?.defaultProvider ?? .msTeams },
                         set: { val in store.settings?.defaultProvider = val }
@@ -89,10 +92,64 @@ struct ProfileSettingsView: View {
                             Text(p.label).tag(p)
                         }
                     }
-                    Button("Save workspace preferences") {
+
+                    Toggle("Auto-generate meeting links", isOn: Binding(
+                        get: { store.settings?.autoGenerateLinks ?? true },
+                        set: { val in store.settings?.autoGenerateLinks = val }
+                    ))
+                    .tint(MeetleTheme.accent)
+
+                    Toggle("Let guests choose platform", isOn: Binding(
+                        get: { store.settings?.allowGuestPlatformChoice ?? true },
+                        set: { val in store.settings?.allowGuestPlatformChoice = val }
+                    ))
+                    .tint(MeetleTheme.accent)
+
+                    Stepper("Buffer: \(store.settings?.buffer ?? 0) min", value: Binding(
+                        get: { store.settings?.buffer ?? 0 },
+                        set: { val in store.settings?.buffer = val }
+                    ), in: 0...60, step: 5)
+
+                    Stepper("Min notice: \(store.settings?.minNotice ?? 0) hr", value: Binding(
+                        get: { store.settings?.minNotice ?? 0 },
+                        set: { val in store.settings?.minNotice = val }
+                    ), in: 0...72, step: 1)
+
+                    Stepper("Max / day: \(store.settings?.maxPerDay ?? 8)", value: Binding(
+                        get: { store.settings?.maxPerDay ?? 8 },
+                        set: { val in store.settings?.maxPerDay = val }
+                    ), in: 1...30, step: 1)
+
+                    Toggle("Google Calendar sync", isOn: Binding(
+                        get: { store.settings?.gcalSync ?? false },
+                        set: { val in store.settings?.gcalSync = val }
+                    ))
+                    .tint(MeetleTheme.accent)
+
+                    Toggle("Outlook Calendar sync", isOn: Binding(
+                        get: { store.settings?.outlookSync ?? false },
+                        set: { val in store.settings?.outlookSync = val }
+                    ))
+                    .tint(MeetleTheme.accent)
+
+                    Toggle("24-hour reminder", isOn: Binding(
+                        get: { store.settings?.remind24 ?? true },
+                        set: { val in store.settings?.remind24 = val }
+                    ))
+                    .tint(MeetleTheme.accent)
+
+                    Toggle("1-hour reminder", isOn: Binding(
+                        get: { store.settings?.remind1 ?? true },
+                        set: { val in store.settings?.remind1 = val }
+                    ))
+                    .tint(MeetleTheme.accent)
+
+                    Button(store.isSaving ? "Saving…" : "Save workspace preferences") {
                         Task { await store.saveSettings() }
                     }
+                    .fontWeight(.bold)
                     .foregroundStyle(MeetleTheme.accent)
+                    .disabled(store.isSaving)
                 }
             }
 

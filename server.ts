@@ -34,14 +34,18 @@ import { createEnterpriseStore, toSafeUser, type StoredUser } from './server/ent
 import {
   buildBookingEmail,
   buildBookingShareEmail,
+  buildEmailTemplatePreviews,
   buildInviteEmail,
   buildOtpEmail,
+  buildSecurityAlertEmail,
   buildScheduleInviteEmail,
   buildTestEmail,
+  buildWelcomeEmail,
   getSmtpStatus,
   type RenderedEmail,
 } from './server/mailer.ts';
 import { sendEmailViaAwsSmtp } from './server/smtp-node.ts';
+import { buildPlatformOverview } from './server/platform-analytics.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,6 +53,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 const isProduction = process.env.NODE_ENV === 'production';
+const SERVER_STARTED_AT = Date.now();
 
 const store = createEnterpriseStore();
 
@@ -100,6 +105,22 @@ function requireAuth(permission?: Permission) {
       res.status(403).json({
         error: `Access denied. Role "${ROLE_META[auth.role]?.label || auth.role}" lacks permission "${permission}".`,
       });
+      return;
+    }
+    req.auth = auth;
+    next();
+  };
+}
+
+function requireSuperAdmin() {
+  return async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const auth = await resolveOptionalAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return;
+    }
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin platform privileges are required.' });
       return;
     }
     req.auth = auth;
@@ -325,6 +346,20 @@ async function startServer() {
       message: `${orgName} is live. Configure AWS SES SMTP in Admin → Email & SMTP to deliver live OTPs.`,
     });
 
+    const handle = store.getSettingsPayload(defaultTenant.id).settings.profile.handle || defaultTenant.slug;
+    void dispatchEmail(
+      defaultTenant.id,
+      user.email,
+      buildWelcomeEmail({
+        name: user.name,
+        orgName: defaultTenant.name,
+        roleLabel: ROLE_META.super_admin.label,
+        dashboardUrl: `${getOrigin(req)}/dashboard`,
+        bookingUrl: `${getOrigin(req)}/book?host=${encodeURIComponent(handle)}`,
+        brandColor: defaultTenant.brandColor,
+      }),
+    );
+
     res.status(201).json(await issueSessionPayload(user, defaultTenant.id));
   });
 
@@ -383,7 +418,12 @@ async function startServer() {
         expiresAt: Date.now() + 10 * 60_000,
         createdAt: Date.now(),
       });
-      const mail = buildOtpEmail({ code, orgName: activeTenant.name, purpose: 'mfa' });
+      const mail = buildOtpEmail({
+        code,
+        orgName: activeTenant.name,
+        purpose: 'mfa',
+        brandColor: activeTenant.brandColor,
+      });
       const delivery = await dispatchEmail(activeTenant.id, user.email, mail);
       store.recordAudit({
         tenantId: activeTenant.id,
@@ -458,7 +498,12 @@ async function startServer() {
       createdAt: Date.now(),
     });
 
-    const mail = buildOtpEmail({ code, orgName: tenant.name, purpose: 'login' });
+    const mail = buildOtpEmail({
+      code,
+      orgName: tenant.name,
+      purpose: 'login',
+      brandColor: tenant.brandColor,
+    });
     const delivery = await dispatchEmail(tenant.id, user.email, mail);
 
     store.recordAudit({
@@ -629,6 +674,21 @@ async function startServer() {
       message: `${name} (${email}) joined as ${ROLE_META[assignedRole].label}.`,
     });
 
+    const joinedTenant = store.getTenantById(targetTenantId) ?? store.getDefaultTenant();
+    const joinedHandle = store.getSettingsPayload(targetTenantId).settings.profile.handle || joinedTenant.slug;
+    void dispatchEmail(
+      targetTenantId,
+      user.email,
+      buildWelcomeEmail({
+        name: user.name,
+        orgName: joinedTenant.name,
+        roleLabel: ROLE_META[assignedRole].label,
+        dashboardUrl: `${getOrigin(req)}/dashboard`,
+        bookingUrl: `${getOrigin(req)}/book?host=${encodeURIComponent(joinedHandle)}`,
+        brandColor: joinedTenant.brandColor,
+      }),
+    );
+
     res.status(201).json(await issueSessionPayload(user, targetTenantId));
   });
 
@@ -668,6 +728,23 @@ async function startServer() {
       targetId: auth.user.id,
       summary: `${auth.user.email} ${enabled ? 'enabled' : 'disabled'} Email OTP MFA`,
     });
+    const mfaTenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
+    void dispatchEmail(
+      auth.tenantId,
+      auth.user.email,
+      buildSecurityAlertEmail({
+        orgName: mfaTenant.name,
+        eventTitle: enabled ? 'Two-factor authentication enabled' : 'Two-factor authentication disabled',
+        summary: enabled
+          ? 'Email OTP two-factor authentication was turned on for your account. Future sign-ins will require a 6-digit verification code.'
+          : 'Email OTP two-factor authentication was turned off for your account. Re-enable it anytime from Profile & Security.',
+        actorEmail: auth.user.email,
+        severity: enabled ? 'info' : 'warning',
+        actionUrl: `${getOrigin(req)}/dashboard`,
+        actionLabel: 'Review Security Settings',
+        brandColor: mfaTenant.brandColor,
+      }),
+    );
     res.json({ user: updated ? toSafeUser(updated) : toSafeUser(auth.user) });
   });
 
@@ -897,12 +974,20 @@ async function startServer() {
 
     store.upsertBooking(tenant.id, booking);
 
-    // Send transactional confirmation email + in-app notification + audit entry
+    // Send transactional confirmation email (with ICS calendar invite) + notification + audit entry
+    const icsContent = buildIcsContent(
+      booking,
+      settingsPayload.settings.profile.name,
+      settingsPayload.settings.profile.email,
+      { method: 'REQUEST', status: 'CONFIRMED', sequence: 0 },
+    );
     const mail = buildBookingEmail({
       kind: 'booking_confirm',
       booking,
       hostName: settingsPayload.settings.profile.name,
       orgName: tenant.name,
+      brandColor: tenant.brandColor,
+      icsContent,
     });
     void dispatchEmail(tenant.id, booking.email, mail);
     for (const guest of booking.guests.slice(0, 5)) {
@@ -1001,11 +1086,19 @@ async function startServer() {
     };
     store.upsertBooking(auth.tenantId, updated);
 
+    const rescheduleIcs = buildIcsContent(
+      updated,
+      settingsPayload.settings.profile.name,
+      settingsPayload.settings.profile.email,
+      { method: 'REQUEST', status: 'CONFIRMED', sequence: 1 },
+    );
     const mail = buildBookingEmail({
       kind: 'booking_reschedule',
       booking: updated,
       hostName: settingsPayload.settings.profile.name,
       orgName: tenant.name,
+      brandColor: tenant.brandColor,
+      icsContent: rescheduleIcs,
     });
     void dispatchEmail(auth.tenantId, updated.email, mail);
 
@@ -1040,11 +1133,19 @@ async function startServer() {
     if (existing) {
       const tenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
       const settingsPayload = store.getSettingsPayload(auth.tenantId);
+      const cancelIcs = buildIcsContent(
+        existing,
+        settingsPayload.settings.profile.name,
+        settingsPayload.settings.profile.email,
+        { method: 'CANCEL', status: 'CANCELLED', sequence: 2 },
+      );
       const mail = buildBookingEmail({
         kind: 'booking_cancel',
         booking: existing,
         hostName: settingsPayload.settings.profile.name,
         orgName: tenant.name,
+        brandColor: tenant.brandColor,
+        icsContent: cancelIcs,
       });
       void dispatchEmail(auth.tenantId, existing.email, mail);
       store.addNotification({
@@ -1106,6 +1207,7 @@ async function startServer() {
       hostName: auth.user.name || settingsPayload.settings.profile.name,
       booking: existing,
       note: note || undefined,
+      brandColor: tenant.brandColor,
     });
 
     let lastMode = 'preview';
@@ -1194,6 +1296,7 @@ async function startServer() {
       platformsLabel,
       bookingUrl,
       message: message || undefined,
+      brandColor: tenant.brandColor,
     });
 
     let lastMode = 'preview';
@@ -1316,6 +1419,7 @@ async function startServer() {
       roleLabel: ROLE_META[role].label,
       invitedBy: auth.user.name,
       inviteUrl,
+      brandColor: tenant.brandColor,
     });
     const delivery = await dispatchEmail(auth.tenantId, email, mail);
 
@@ -1377,6 +1481,24 @@ async function startServer() {
       targetId: updated.userId,
       summary: `Updated member role to ${ROLE_META[role].label}`,
     });
+    const targetUser = store.getUserById(updated.userId);
+    const roleTenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
+    if (targetUser) {
+      void dispatchEmail(
+        auth.tenantId,
+        targetUser.email,
+        buildSecurityAlertEmail({
+          orgName: roleTenant.name,
+          eventTitle: `Your role was updated to ${ROLE_META[role].label}`,
+          summary: `${auth.user.name} (${auth.user.email}) changed your workspace role in ${roleTenant.name} to ${ROLE_META[role].label}.`,
+          actorEmail: auth.user.email,
+          severity: role === 'super_admin' || role === 'org_admin' ? 'warning' : 'info',
+          actionUrl: `${getOrigin(req)}/dashboard`,
+          actionLabel: 'Open Workspace',
+          brandColor: roleTenant.brandColor,
+        }),
+      );
+    }
     res.json({ membership: updated });
   });
 
@@ -1502,6 +1624,21 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin/email-templates', requireAuth('smtp:manage'), (req: AuthedRequest, res: Response) => {
+    const auth = req.auth!;
+    const tenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
+    const settingsPayload = store.getSettingsPayload(auth.tenantId);
+    const templates = buildEmailTemplatePreviews({
+      orgName: tenant.name,
+      brandColor: tenant.brandColor,
+      origin: getOrigin(req),
+      hostName: settingsPayload.settings.profile.name || auth.user.name,
+      hostEmail: settingsPayload.settings.profile.email || auth.user.email,
+      smtp: getSmtpStatus(process.env),
+    });
+    res.json({ templates });
+  });
+
   app.post('/api/admin/email/test', requireAuth('notifications:send_test'), async (req: AuthedRequest, res: Response) => {
     const auth = req.auth!;
     const to = sanitizeString((req.body ?? {}).to, 254).toLowerCase() || auth.user.email;
@@ -1511,7 +1648,12 @@ async function startServer() {
     }
     const tenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
     const smtp = getSmtpStatus(process.env);
-    const mail = buildTestEmail(tenant.name, to, smtp.host);
+    const mail = buildTestEmail(tenant.name, to, smtp.host, {
+      port: smtp.port,
+      region: smtp.region,
+      secure: smtp.secure,
+      brandColor: tenant.brandColor,
+    });
     const result = await dispatchEmail(auth.tenantId, to, mail);
     store.recordAudit({
       tenantId: auth.tenantId,
@@ -1529,6 +1671,190 @@ async function startServer() {
   app.get('/api/admin/audit-logs', requireAuth('audit:read'), (req: AuthedRequest, res: Response) => {
     const auth = req.auth!;
     res.json({ logs: store.listAuditLogs(auth.tenantId) });
+  });
+
+  // Super Admin — Platform-Wide Control Plane
+  app.get('/api/platform/overview', requireSuperAdmin(), (_req: AuthedRequest, res: Response) => {
+    const mem = process.memoryUsage();
+    const overview = buildPlatformOverview(store, process.env, SERVER_STARTED_AT, {
+      heapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
+      rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+    });
+    res.json(overview);
+  });
+
+  app.get('/api/platform/activity', requireSuperAdmin(), (_req: AuthedRequest, res: Response) => {
+    res.json({ activity: store.listAllPlatformAudit(80) });
+  });
+
+  app.patch('/api/platform/users/:userId', requireSuperAdmin(), (req: AuthedRequest, res: Response) => {
+    const auth = req.auth!;
+    const userId = sanitizeString(req.params.userId, 100);
+    const target = store.getUserById(userId);
+    if (!target) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const patch: Partial<StoredUser> = {};
+    let securityEvent: { title: string; summary: string; severity: 'info' | 'warning' | 'critical' } | null = null;
+
+    if (body.status === 'active' || body.status === 'suspended') {
+      if (target.id === auth.user.id && body.status === 'suspended') {
+        res.status(400).json({ error: 'You cannot suspend your own Super Admin account.' });
+        return;
+      }
+      if (body.status !== target.status) {
+        patch.status = body.status;
+        securityEvent = {
+          title: body.status === 'suspended' ? 'Account suspended by Platform Admin' : 'Account reactivated by Platform Admin',
+          summary: `${auth.user.name} (${auth.user.email}) changed your MEETLE account status to ${body.status}.`,
+          severity: body.status === 'suspended' ? 'critical' : 'info',
+        };
+      }
+    }
+    if (typeof body.mfaEnabled === 'boolean' && body.mfaEnabled !== target.mfaEnabled) {
+      patch.mfaEnabled = body.mfaEnabled;
+      if (!securityEvent) {
+        securityEvent = {
+          title: body.mfaEnabled ? 'Email OTP MFA enabled by Platform Admin' : 'Email OTP MFA disabled by Platform Admin',
+          summary: `${auth.user.name} (${auth.user.email}) ${body.mfaEnabled ? 'enabled' : 'disabled'} Email OTP multi-factor authentication on your account.`,
+          severity: body.mfaEnabled ? 'info' : 'warning',
+        };
+      }
+    }
+    if (typeof body.emailVerified === 'boolean' && body.emailVerified !== target.emailVerified) {
+      patch.emailVerified = body.emailVerified;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      res.json({ user: toSafeUser(target) });
+      return;
+    }
+
+    const updated = store.updateUser(target.id, patch) ?? target;
+    store.recordAudit({
+      tenantId: auth.tenantId,
+      actorUserId: auth.user.id,
+      actorEmail: auth.user.email,
+      actorRole: auth.role,
+      action: 'platform.user_updated',
+      targetType: 'user',
+      targetId: target.id,
+      summary: `Updated platform user ${target.email} (${Object.keys(patch).join(', ')})`,
+    });
+
+    if (securityEvent) {
+      const originTenant = store.getTenantById(auth.tenantId) ?? store.getDefaultTenant();
+      void dispatchEmail(
+        auth.tenantId,
+        target.email,
+        buildSecurityAlertEmail({
+          orgName: originTenant.name,
+          eventTitle: securityEvent.title,
+          summary: securityEvent.summary,
+          actorEmail: auth.user.email,
+          severity: securityEvent.severity,
+          actionUrl: `${getOrigin(req)}/login`,
+          actionLabel: 'Open MEETLE',
+          brandColor: originTenant.brandColor,
+        }),
+      );
+    }
+
+    res.json({ user: toSafeUser(updated) });
+  });
+
+  app.patch('/api/platform/users/:userId/role', requireSuperAdmin(), (req: AuthedRequest, res: Response) => {
+    const auth = req.auth!;
+    const userId = sanitizeString(req.params.userId, 100);
+    const target = store.getUserById(userId);
+    if (!target) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const tenantId = sanitizeString(body.tenantId, 100);
+    const roleRaw = sanitizeString(body.role, 32) as Role;
+    if (!tenantId || !store.getTenantById(tenantId)) {
+      res.status(404).json({ error: 'Target workspace not found' });
+      return;
+    }
+    if (!ALL_ROLES.includes(roleRaw)) {
+      res.status(400).json({ error: 'Invalid role selected' });
+      return;
+    }
+    if (target.id === auth.user.id && tenantId === auth.tenantId && roleRaw !== 'super_admin') {
+      res.status(400).json({ error: 'You cannot demote your own Super Admin role.' });
+      return;
+    }
+
+    const existingMembership = store.getMembership(target.id, tenantId);
+    const membership = existingMembership
+      ? store.updateMembershipRole(existingMembership.id, tenantId, roleRaw)
+      : store.addMembership(target.id, tenantId, roleRaw);
+
+    const targetTenant = store.getTenantById(tenantId) ?? store.getDefaultTenant();
+    store.recordAudit({
+      tenantId,
+      actorUserId: auth.user.id,
+      actorEmail: auth.user.email,
+      actorRole: auth.role,
+      action: 'platform.role_updated',
+      targetType: 'member',
+      targetId: target.id,
+      summary: `Set ${target.email} role to ${ROLE_META[roleRaw].label} in ${targetTenant.name}`,
+    });
+
+    void dispatchEmail(
+      tenantId,
+      target.email,
+      buildSecurityAlertEmail({
+        orgName: targetTenant.name,
+        eventTitle: `Role updated to ${ROLE_META[roleRaw].label}`,
+        summary: `${auth.user.name} (${auth.user.email}) updated your role in ${targetTenant.name} to ${ROLE_META[roleRaw].label}.`,
+        actorEmail: auth.user.email,
+        severity: roleRaw === 'super_admin' || roleRaw === 'org_admin' ? 'warning' : 'info',
+        actionUrl: `${getOrigin(req)}/dashboard`,
+        actionLabel: 'Open Workspace',
+        brandColor: targetTenant.brandColor,
+      }),
+    );
+
+    res.json({ membership });
+  });
+
+  app.patch('/api/platform/tenants/:tenantId', requireSuperAdmin(), (req: AuthedRequest, res: Response) => {
+    const auth = req.auth!;
+    const tenantId = sanitizeString(req.params.tenantId, 100);
+    const existing = store.getTenantById(tenantId);
+    if (!existing) {
+      res.status(404).json({ error: 'Workspace not found' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const patch: Record<string, unknown> = {};
+    if (typeof body.name === 'string' && body.name.trim()) patch.name = sanitizeString(body.name, 120);
+    if (body.plan === 'starter' || body.plan === 'business' || body.plan === 'enterprise') {
+      patch.plan = body.plan;
+    }
+    if (typeof body.mfaRequired === 'boolean') patch.mfaRequired = body.mfaRequired;
+    if (typeof body.ssoEnforced === 'boolean') patch.ssoEnforced = body.ssoEnforced;
+    if (typeof body.brandColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(body.brandColor)) {
+      patch.brandColor = body.brandColor;
+    }
+    const updated = store.updateTenant(tenantId, patch);
+    store.recordAudit({
+      tenantId,
+      actorUserId: auth.user.id,
+      actorEmail: auth.user.email,
+      actorRole: auth.role,
+      action: 'platform.tenant_updated',
+      targetType: 'tenant',
+      targetId: tenantId,
+      summary: `Updated workspace "${existing.name}" (${Object.keys(patch).join(', ') || 'no changes'})`,
+    });
+    res.json({ tenant: updated });
   });
 
   // On-demand meeting link preview/generator

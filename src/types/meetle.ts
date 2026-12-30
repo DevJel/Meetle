@@ -213,12 +213,31 @@ export interface EmailOutboxItem {
   tenantId: string;
   to: string;
   subject: string;
-  category: 'otp' | 'booking_confirm' | 'booking_reschedule' | 'booking_cancel' | 'invite' | 'reminder' | 'test';
+  category:
+    | 'otp'
+    | 'booking_confirm'
+    | 'booking_reschedule'
+    | 'booking_cancel'
+    | 'invite'
+    | 'reminder'
+    | 'welcome'
+    | 'security'
+    | 'test';
   textPreview: string;
   deliveryMode: 'aws_ses_smtp' | 'webhook' | 'preview';
   status: 'sent' | 'queued_preview' | 'failed';
   errorMessage?: string;
   createdAt: string;
+}
+
+export interface EmailTemplatePreview {
+  id: string;
+  label: string;
+  category: EmailOutboxItem['category'];
+  description: string;
+  subject: string;
+  html: string;
+  text: string;
 }
 
 export interface AuditLogEntry {
@@ -228,7 +247,7 @@ export interface AuditLogEntry {
   actorEmail: string;
   actorRole?: Role | 'guest' | 'system';
   action: string;
-  targetType: 'auth' | 'tenant' | 'member' | 'invite' | 'event_type' | 'booking' | 'settings' | 'email';
+  targetType: 'auth' | 'tenant' | 'member' | 'user' | 'invite' | 'event_type' | 'booking' | 'settings' | 'email';
   targetId?: string;
   summary: string;
   metadata?: Record<string, unknown>;
@@ -286,6 +305,8 @@ export interface EnvLike {
   AWS_SES_SMTP_PASS?: string;
   AWS_SES_FROM_EMAIL?: string;
   AWS_SES_FROM_NAME?: string;
+  AWS_SES_REPLY_TO?: string;
+  AWS_SES_CONFIGURATION_SET?: string;
   MS_TENANT_ID?: string;
   MS_CLIENT_ID?: string;
   MS_CLIENT_SECRET?: string;
@@ -299,4 +320,142 @@ export interface EnvLike {
   GOOGLE_CALENDAR_ID?: string;
   WEBEX_BOT_TOKEN?: string;
   [key: string]: unknown;
+}
+
+export interface PlatformUserMembership {
+  membershipId: string;
+  tenantId: string;
+  tenantName: string;
+  tenantSlug: string;
+  role: Role;
+  status: 'active' | 'invited' | 'suspended';
+  joinedAt: string;
+}
+
+export interface PlatformUserSummary {
+  id: string;
+  email: string;
+  name: string;
+  initials: string;
+  title?: string;
+  avatarUrl?: string;
+  status: 'active' | 'suspended';
+  emailVerified: boolean;
+  mfaEnabled: boolean;
+  highestRole: Role;
+  bookingCount: number;
+  createdAt: string;
+  lastLoginAt?: string;
+  memberships: PlatformUserMembership[];
+}
+
+export interface PlatformTenantSummary extends Tenant {
+  memberCount: number;
+  bookingCount: number;
+  upcomingBookingCount: number;
+  eventTypeCount: number;
+  activeEventTypeCount: number;
+  pendingInviteCount: number;
+  unreadNotifications: number;
+  emailsSent: number;
+  emailsFailed: number;
+  emailsQueued: number;
+}
+
+export type PlatformNodeKind = 'core' | 'user' | 'tenant' | 'platform' | 'service';
+
+export interface PlatformGraphNode {
+  id: string;
+  kind: PlatformNodeKind;
+  label: string;
+  sublabel: string;
+  status: 'healthy' | 'warning' | 'critical' | 'inactive';
+  role?: Role;
+  metric: number;
+  color: string;
+  meta: Record<string, string | number | boolean>;
+}
+
+export type PlatformEdgeKind = 'membership' | 'booking' | 'service' | 'admin';
+
+export interface PlatformGraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: PlatformEdgeKind;
+  label: string;
+  weight: number;
+  active: boolean;
+  color: string;
+}
+
+export interface PlatformServiceStatus {
+  id: string;
+  name: string;
+  category: 'core' | 'security' | 'email' | 'video' | 'storage';
+  status: 'healthy' | 'degraded' | 'preview';
+  latencyMs: number;
+  detail: string;
+}
+
+export interface PlatformActivityEntry extends AuditLogEntry {
+  tenantName: string;
+}
+
+export interface PlatformTimeBucket {
+  label: string;
+  bookings: number;
+  emails: number;
+  auditEvents: number;
+  loadScore: number;
+}
+
+export interface PlatformOverview {
+  generatedAt: string;
+  totals: {
+    users: number;
+    activeUsers: number;
+    suspendedUsers: number;
+    mfaEnabledUsers: number;
+    superAdmins: number;
+    orgAdmins: number;
+    tenants: number;
+    memberships: number;
+    bookings: number;
+    upcomingBookings: number;
+    eventTypes: number;
+    activeEventTypes: number;
+    pendingInvites: number;
+    unreadNotifications: number;
+    emailsSent: number;
+    emailsFailed: number;
+    emailsQueued: number;
+    auditEvents: number;
+    activeBonds: number;
+  };
+  health: {
+    score: number;
+    status: 'healthy' | 'degraded' | 'warning';
+    uptimeSeconds: number;
+    memoryUsedMb: number;
+    memoryRssMb: number;
+    emailDeliveryRate: number;
+    mfaAdoptionRate: number;
+    activeUserRate: number;
+    smtpConfigured: boolean;
+    smtpMode: 'aws_ses_smtp' | 'preview';
+    liveProvidersCount: number;
+    totalProviders: number;
+  };
+  services: PlatformServiceStatus[];
+  platformBreakdown: Array<{ id: PlatformId; label: string; count: number; live: boolean; color: string }>;
+  roleBreakdown: Array<{ role: Role; label: string; count: number; color: string }>;
+  users: PlatformUserSummary[];
+  tenants: PlatformTenantSummary[];
+  graph: {
+    nodes: PlatformGraphNode[];
+    edges: PlatformGraphEdge[];
+  };
+  timeSeries: PlatformTimeBucket[];
+  recentActivity: PlatformActivityEntry[];
 }

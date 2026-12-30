@@ -5,16 +5,21 @@ import {
   Copy,
   Download,
   Mail,
+  Monitor,
   Plus,
+  RefreshCw,
   Send,
   Shield,
+  Smartphone,
   Trash2,
   Users,
 } from 'lucide-react';
 import { Avatar } from './Avatar.tsx';
+import { MeetleAnimatedLoader, MeetleErrorShieldSvg } from './MeetleIcons.tsx';
 import type {
   AuditLogEntry,
   EmailOutboxItem,
+  EmailTemplatePreview,
   Role,
   SmtpStatus,
   TeamInvite,
@@ -28,7 +33,7 @@ import {
   PERMISSION_GROUPS,
   ROLE_META,
 } from '../lib/rbac.ts';
-import { api } from '../lib/api.ts';
+import { api, copyText } from '../lib/api.ts';
 import { Toggle } from './Toggle.tsx';
 
 const labelClass = 'mb-1.5 block text-xs font-bold uppercase tracking-wider text-[var(--muted)]';
@@ -83,9 +88,12 @@ export function AdminConsole({
   const [newOrgName, setNewOrgName] = useState('');
   const [newOrgPlan, setNewOrgPlan] = useState<Tenant['plan']>('business');
 
-  // SMTP / Outbox state
+  // SMTP / Outbox / Templates state
   const [smtpStatus, setSmtpStatus] = useState<SmtpStatus | null>(null);
   const [outbox, setOutbox] = useState<EmailOutboxItem[]>([]);
+  const [templates, setTemplates] = useState<EmailTemplatePreview[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('otp_mfa');
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [testRecipient, setTestRecipient] = useState(userEmail);
   const [sendingTest, setSendingTest] = useState(false);
 
@@ -93,36 +101,59 @@ export function AdminConsole({
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [auditQuery, setAuditQuery] = useState('');
 
+  // Shared loading / error / mutation states
+  const [loadingTab, setLoadingTab] = useState(false);
+  const [tabError, setTabError] = useState<string | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const [creatingOrg, setCreatingOrg] = useState(false);
+  const [savingOrgName, setSavingOrgName] = useState(false);
+
   useEffect(() => {
     setTenantName(activeTenant.name);
   }, [activeTenant.name]);
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        if (subTab === 'team' && canTeam) {
-          const res = await api.adminTeam();
-          setMembers(res.members);
-          setInvites(res.invites);
-        } else if (subTab === 'tenants') {
-          const res = await api.adminTenants();
-          setTenants(res.tenants);
-        } else if (subTab === 'email' && canSmtp) {
-          const res = await api.adminEmailOutbox();
-          setSmtpStatus(res.smtpStatus);
-          setOutbox(res.outbox);
-        } else if (subTab === 'audit' && canAudit) {
-          const res = await api.adminAuditLogs();
-          setLogs(res.logs);
+  async function loadCurrentTab(targetTab: AdminTab = subTab) {
+    setLoadingTab(true);
+    setTabError(null);
+    try {
+      if (targetTab === 'team' && canTeam) {
+        const res = await api.adminTeam();
+        setMembers(res.members);
+        setInvites(res.invites);
+      } else if (targetTab === 'tenants') {
+        const res = await api.adminTenants();
+        setTenants(res.tenants);
+      } else if (targetTab === 'email' && canSmtp) {
+        const [outboxRes, tplRes] = await Promise.all([
+          api.adminEmailOutbox(),
+          api.adminEmailTemplates(),
+        ]);
+        setSmtpStatus(outboxRes.smtpStatus);
+        setOutbox(outboxRes.outbox);
+        setTemplates(tplRes.templates);
+        if (tplRes.templates.length > 0 && !tplRes.templates.some((t) => t.id === selectedTemplateId)) {
+          setSelectedTemplateId(tplRes.templates[0].id);
         }
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Unable to load admin data');
+      } else if (targetTab === 'audit' && canAudit) {
+        const res = await api.adminAuditLogs();
+        setLogs(res.logs);
       }
-    })();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load admin data';
+      setTabError(msg);
+      onToast(msg);
+    } finally {
+      setLoadingTab(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadCurrentTab(subTab);
   }, [subTab, activeTenant.id, canTeam, canSmtp, canAudit]);
 
   async function handleInvite(e: FormEvent) {
     e.preventDefault();
+    setInviting(true);
     try {
       const res = await api.adminInviteMember(inviteEmail, inviteRole);
       setInvites((prev) => [res.invite, ...prev]);
@@ -131,6 +162,18 @@ export function AdminConsole({
       onToast(`Invite sent to ${res.invite.email}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to invite member');
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  async function handleRevokeInvite(inviteId: string) {
+    try {
+      await api.adminRevokeInvite(inviteId);
+      setInvites((prev) => prev.filter((i) => i.id !== inviteId));
+      onToast('Invitation revoked');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not revoke invitation');
     }
   }
 
@@ -155,6 +198,7 @@ export function AdminConsole({
   }
 
   async function handleUpdateTenant(patch: Partial<Tenant>) {
+    if ('name' in patch) setSavingOrgName(true);
     try {
       const res = await api.adminUpdateCurrentTenant(patch);
       onTenantUpdated(res.tenant);
@@ -162,12 +206,15 @@ export function AdminConsole({
       onToast('Workspace policy updated');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not update workspace');
+    } finally {
+      setSavingOrgName(false);
     }
   }
 
   async function handleCreateTenant(e: FormEvent) {
     e.preventDefault();
     if (!newOrgName.trim()) return;
+    setCreatingOrg(true);
     try {
       const res = await api.adminCreateTenant({ name: newOrgName.trim(), plan: newOrgPlan });
       setTenants((prev) => [...prev, res.tenant]);
@@ -175,6 +222,8 @@ export function AdminConsole({
       onToast(`Workspace "${res.tenant.name}" created`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not create workspace');
+    } finally {
+      setCreatingOrg(false);
     }
   }
 
@@ -243,33 +292,64 @@ export function AdminConsole({
       </div>
 
       {/* Sub-navigation (single-line scrollable on mobile/tablet) */}
-      <div className="flex max-w-full gap-1 overflow-x-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1 sm:w-fit">
-        {([
-          ['team', 'Team & RBAC', Users, canTeam],
-          ['tenants', 'Workspaces', Building2, true],
-          ['email', 'Email & Outbox', Mail, canSmtp],
-          ['audit', 'Audit Log', Shield, canAudit],
-        ] as const)
-          .filter(([, , , allowed]) => allowed)
-          .map(([key, label, Icon]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setSubTab(key)}
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-bold transition ${
-                subTab === key
-                  ? 'bg-[var(--ink)] text-[var(--bg)]'
-                  : 'text-[var(--muted)] hover:text-[var(--ink)]'
-              }`}
-            >
-              <Icon size={14} />
-              {label}
-            </button>
-          ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex max-w-full gap-1 overflow-x-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1 sm:w-fit">
+          {([
+            ['team', 'Team & RBAC', Users, canTeam],
+            ['tenants', 'Workspaces', Building2, true],
+            ['email', 'Email & Outbox', Mail, canSmtp],
+            ['audit', 'Audit Log', Shield, canAudit],
+          ] as const)
+            .filter(([, , , allowed]) => allowed)
+            .map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setSubTab(key)}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-bold transition ${
+                  subTab === key
+                    ? 'bg-[var(--ink)] text-[var(--bg)]'
+                    : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <Icon size={14} />
+                {label}
+              </button>
+            ))}
+        </div>
+        <button
+          type="button"
+          disabled={loadingTab}
+          onClick={() => void loadCurrentTab(subTab)}
+          className={`${secondaryBtn} disabled:opacity-60`}
+        >
+          <RefreshCw size={13} className={loadingTab ? 'animate-spin' : ''} /> Refresh
+        </button>
       </div>
 
+      {loadingTab && (
+        <div className="flex items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface)] py-12">
+          <MeetleAnimatedLoader size={52} label="Loading workspace data…" />
+        </div>
+      )}
+
+      {!loadingTab && tabError && (
+        <div className="flex flex-col items-center rounded-2xl border border-[var(--danger)]/30 bg-[var(--surface)] p-8 text-center">
+          <MeetleErrorShieldSvg size={50} />
+          <p className="mt-3 font-extrabold">Unable to load this section</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">{tabError}</p>
+          <button
+            type="button"
+            onClick={() => void loadCurrentTab(subTab)}
+            className="mt-4 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-bold text-[var(--accent-ink)]"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+
       {/* TEAM & RBAC */}
-      {subTab === 'team' && canTeam && (
+      {!loadingTab && !tabError && subTab === 'team' && canTeam && (
         <div className="space-y-5">
           {hasPermission(activeRole, 'members:invite') && (
             <form
@@ -309,8 +389,8 @@ export function AdminConsole({
                     ))}
                   </select>
                 </div>
-                <button type="submit" className={primaryBtn}>
-                  <Plus size={15} /> Send invite
+                <button type="submit" disabled={inviting} className={primaryBtn}>
+                  <Plus size={15} /> {inviting ? 'Sending…' : 'Send invite'}
                 </button>
               </div>
               {lastInviteUrl && (
@@ -410,12 +490,8 @@ export function AdminConsole({
                       </span>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.adminRevokeInvite(inv.id);
-                          setInvites((prev) => prev.filter((i) => i.id !== inv.id));
-                          onToast('Invitation revoked');
-                        }}
-                        className="font-bold text-[var(--danger)]"
+                        onClick={() => void handleRevokeInvite(inv.id)}
+                        className="font-bold text-[var(--danger)] hover:underline"
                       >
                         Revoke
                       </button>
@@ -469,7 +545,7 @@ export function AdminConsole({
       )}
 
       {/* TENANTS / WORKSPACES */}
-      {subTab === 'tenants' && (
+      {!loadingTab && !tabError && subTab === 'tenants' && (
         <div className="space-y-5">
           <div className="rounded-[24px] border border-[var(--line)] bg-[var(--surface)] p-6 space-y-4">
             <h3 className="font-extrabold">Current workspace &amp; security policy</h3>
@@ -540,10 +616,11 @@ export function AdminConsole({
                 </div>
                 <button
                   type="button"
+                  disabled={savingOrgName}
                   className={primaryBtn}
                   onClick={() => void handleUpdateTenant({ name: tenantName })}
                 >
-                  Save workspace name
+                  {savingOrgName ? 'Saving…' : 'Save workspace name'}
                 </button>
               </>
             )}
@@ -617,8 +694,8 @@ export function AdminConsole({
                     <option value="enterprise">Enterprise</option>
                   </select>
                 </div>
-                <button type="submit" className={primaryBtn}>
-                  <Plus size={15} /> Create
+                <button type="submit" disabled={creatingOrg} className={primaryBtn}>
+                  <Plus size={15} /> {creatingOrg ? 'Creating…' : 'Create'}
                 </button>
               </form>
             )}
@@ -627,7 +704,7 @@ export function AdminConsole({
       )}
 
       {/* AWS SES SMTP & OUTBOX */}
-      {subTab === 'email' && canSmtp && (
+      {!loadingTab && !tabError && subTab === 'email' && canSmtp && (
         <div className="space-y-5">
           <div className="rounded-[24px] border border-[var(--line)] bg-[var(--surface)] p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -673,7 +750,8 @@ export function AdminConsole({
 
             <p className="mt-3 font-mono text-[11px] text-[var(--muted)]">
               Server secrets: AWS_REGION, AWS_SES_SMTP_HOST, AWS_SES_SMTP_PORT, AWS_SES_SMTP_USER,
-              AWS_SES_SMTP_PASS, AWS_SES_FROM_EMAIL
+              AWS_SES_SMTP_PASS, AWS_SES_FROM_EMAIL (optional: AWS_SES_REPLY_TO,
+              AWS_SES_CONFIGURATION_SET)
             </p>
 
             <form
@@ -732,11 +810,120 @@ export function AdminConsole({
               )}
             </div>
           </div>
+
+          {templates.length > 0 && (() => {
+            const activeTpl = templates.find((t) => t.id === selectedTemplateId) || templates[0];
+            return (
+              <div className="rounded-[24px] border border-[var(--line)] bg-[var(--surface)] p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-extrabold">Branded HTML Email Templates ({templates.length})</h3>
+                    <p className="mt-0.5 text-sm text-[var(--muted)]">
+                      Outlook, Gmail, Apple Mail &amp; AWS SES SMTP compatible templates using your workspace theme.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex rounded-lg border border-[var(--line)] bg-[var(--surface2)] p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewViewport('desktop')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition ${
+                          previewViewport === 'desktop'
+                            ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+                            : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <Monitor size={13} /> Desktop
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewViewport('mobile')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition ${
+                          previewViewport === 'mobile'
+                            ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+                            : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <Smartphone size={13} /> Mobile
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (copyText(activeTpl.html)) {
+                          onToast(`Copied HTML for ${activeTpl.label}`);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--ink)] transition hover:bg-[var(--surface2)]"
+                    >
+                      <Copy size={13} /> Copy HTML
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([activeTpl.html], { type: 'text/html;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `meetle-${activeTpl.id}.html`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        setTimeout(() => URL.revokeObjectURL(url), 1500);
+                        onToast(`Downloaded meetle-${activeTpl.id}.html`);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--ink)] transition hover:bg-[var(--surface2)]"
+                    >
+                      <Download size={13} /> Export HTML
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-wrap gap-1.5">
+                  {templates.map((tpl) => {
+                    const selected = tpl.id === activeTpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => setSelectedTemplateId(tpl.id)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                          selected
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:bg-[var(--surface2)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        {tpl.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-4 rounded-xl border border-[var(--line)] bg-[var(--surface2)]/60 px-4 py-2.5 text-xs">
+                  <div className="font-bold text-[var(--ink)]">
+                    Subject: <span className="font-semibold">{activeTpl.subject}</span>
+                  </div>
+                  <div className="mt-0.5 text-[var(--muted)]">{activeTpl.description}</div>
+                </div>
+
+                <div className="mt-4 flex justify-center rounded-2xl border border-[var(--line)] bg-[#f4f6f2] p-3 sm:p-5">
+                  <iframe
+                    title={`Preview: ${activeTpl.label}`}
+                    sandbox=""
+                    srcDoc={activeTpl.html}
+                    className={`h-[560px] rounded-xl border border-[var(--line)] bg-[#f4f6f2] transition-all duration-200 ${
+                      previewViewport === 'mobile' ? 'w-full max-w-[390px]' : 'w-full max-w-[680px]'
+                    }`}
+                  />
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
       {/* AUDIT LOG */}
-      {subTab === 'audit' && canAudit && (
+      {!loadingTab && !tabError && subTab === 'audit' && canAudit && (
         <div className="rounded-[24px] border border-[var(--line)] bg-[var(--surface)] p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
