@@ -1,21 +1,27 @@
 import { useState } from 'react';
 import {
   ArrowRight,
-  Building2,
+  Bot,
   Calendar,
   Check,
   Code2,
   Globe,
+  Kanban,
   Lock,
   Mail,
+  Megaphone,
   Moon,
   ShieldCheck,
   Sun,
-  Users,
+  Target,
   Video,
 } from 'lucide-react';
 import heroBookingShot from '../assets/images/meetle_hero_booking_1798573029069.jpg';
 import dashboardShot from '../assets/images/meetle_dashboard_shot_1798573028757.jpg';
+import kanbanShot from '../assets/images/meetle_kanban_projects_1798642554128.jpg';
+import leadsShot from '../assets/images/meetle_leads_crm_1798642555476.jpg';
+import emailShot from '../assets/images/meetle_email_campaigns_1798642556926.jpg';
+import aiMcpShot from '../assets/images/meetle_ai_mcp_hub_1798642555996.jpg';
 import rbacShot from '../assets/images/meetle_rbac_shot_1798573029153.jpg';
 import otpShot from '../assets/images/meetle_otp_shot_1798573029589.jpg';
 import { PLATFORM_LIST } from '../lib/platforms.ts';
@@ -33,12 +39,21 @@ import {
 } from './MeetleIcons.tsx';
 
 interface ShowcaseSlide {
-  id: 'booking' | 'dashboard' | 'teams' | 'security';
+  id:
+    | 'booking'
+    | 'dashboard'
+    | 'projects'
+    | 'leads'
+    | 'email'
+    | 'assistant'
+    | 'teams'
+    | 'security';
   label: string;
   title: string;
   description: string;
   image: string;
   alt: string;
+  subtabs: string[];
   highlights: string[];
 }
 
@@ -51,6 +66,7 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
       'Share a clean personal or team booking page. Attendees view live availability in their local timezone and choose Microsoft Teams, Zoom, Google Meet, or Webex right as they confirm.',
     image: heroBookingShot,
     alt: 'MEETLE booking page showing calendar, time slots, and meeting platform options',
+    subtabs: ['Date & Time', 'Platform Picker', 'Timezone Sync', 'Calendar Invites'],
     highlights: [
       'Instant meeting links with join ID and passcode included',
       'Automatic timezone conversion across global guests',
@@ -59,16 +75,77 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
   },
   {
     id: 'dashboard',
-    label: 'Meetings Hub',
+    label: 'Meetings',
     title: 'Keep every upcoming conversation organized in one place',
     description:
       'Search and filter scheduled meetings by date or platform, join calls directly from the list, invite extra guests by email, reschedule smoothly, or download calendar invites.',
     image: dashboardShot,
     alt: 'MEETLE meetings dashboard showing upcoming schedule and quick actions',
+    subtabs: ['Meetings', 'Event Types', 'Platforms', 'Insights'],
     highlights: [
       'Filter upcoming meetings by today, this week, or platform',
       'Share guest join links and QR codes straight from any booking',
       'Automatic updates when a meeting is moved or cancelled',
+    ],
+  },
+  {
+    id: 'projects',
+    label: 'Projects',
+    title: 'Run client delivery on color-coded Kanban boards and timelines',
+    description:
+      'Turn booked calls and closed deals into organized projects. Customize board, column, card, and label colors, collapse stages, link CRM leads, and switch between seven focused project views.',
+    image: kanbanShot,
+    alt: 'MEETLE Projects Kanban board with color-coded columns and project subtabs',
+    subtabs: ['Board', 'List', 'Timeline', 'Calendar', 'Analytics', 'Activity', 'Settings'],
+    highlights: [
+      'Drag-and-drop cards with editable board, column, and label colors',
+      'Switch smoothly between Kanban, list, timeline, and calendar views',
+      'Track completion velocity, due dates, and full project activity history',
+    ],
+  },
+  {
+    id: 'leads',
+    label: 'Leads CRM',
+    title: 'Track every prospect from first booking to active project',
+    description:
+      'Import guests straight from bookings, move deals across customizable pipeline stages, schedule follow-ups, review conversion analytics, and convert won leads into Projects in one click.',
+    image: leadsShot,
+    alt: 'MEETLE Leads CRM pipeline with KPI summary and customizable deal stages',
+    subtabs: ['Pipeline', 'List', 'Follow-ups', 'Analytics'],
+    highlights: [
+      'Editable pipeline stage colors with drag-and-drop deal movement',
+      'One-click import from bookings and instant conversion into Projects',
+      'Built-in follow-up queue and clean CSV export for reporting',
+    ],
+  },
+  {
+    id: 'email',
+    label: 'Email Campaigns',
+    title: 'Send campaigns, HTML templates, and branded mail over AWS SES',
+    description:
+      'Manage Inbox, Sent, Outbox, and scheduled sends alongside reusable HTML templates and multi-recipient campaign blasting—powered directly by your AWS SES SMTP configuration.',
+    image: emailShot,
+    alt: 'MEETLE Email platform with HTML editor, live preview, and campaign subtabs',
+    subtabs: ['Inbox', 'Sent', 'Outbox', 'Scheduled', 'Campaigns', 'Templates', 'Settings'],
+    highlights: [
+      'Full HTML composer with sanitized live sandboxed preview',
+      'Background scheduler for queued emails and campaign blasts',
+      'Reusable branded templates synced with your AWS SES SMTP settings',
+    ],
+  },
+  {
+    id: 'assistant',
+    label: 'AI & MCP',
+    title: 'Connect your workspace to AI tools and external MCP servers',
+    description:
+      'Query schedules, leads, and projects inside the built-in AI assistant, inspect available MCP tools, issue revocable hashed API tokens, and connect external MCP servers with full audit logs.',
+    image: aiMcpShot,
+    alt: 'MEETLE AI Assistant and MCP integration hub with tool registry and subtabs',
+    subtabs: ['Assistant', 'MCP Tools', 'Tokens & Clients', 'External Servers', 'Request Log'],
+    highlights: [
+      'Workspace-aware assistant grounded in your live scheduling and CRM data',
+      'Revocable SHA-256 hashed tokens for safe external client integrations',
+      'Manage external MCP servers and review every tool invocation in one log',
     ],
   },
   {
@@ -79,6 +156,7 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
       'Organize departments, offices, or client accounts into dedicated workspaces with tailored roles so everyone sees and manages only what they need.',
     image: rbacShot,
     alt: 'MEETLE workspace roles and team management console',
+    subtabs: ['Workspaces', 'Members & Roles', 'Invites', 'Audit Log'],
     highlights: [
       'Dedicated workspaces for each brand, team, or client',
       'Five built-in permission levels from Owner to Viewer',
@@ -87,12 +165,13 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
   },
   {
     id: 'security',
-    label: 'Sign-In Protection',
+    label: 'Security',
     title: 'Verified access that keeps customer schedules private',
     description:
       'Protect bookings, contact details, and team controls with optional one-time email verification codes, attempt protection, and a clear history of workspace activity.',
     image: otpShot,
     alt: 'MEETLE one-time email verification sign-in screen',
+    subtabs: ['2FA Email OTP', 'Sessions', 'Access Policies', 'Alerts'],
     highlights: [
       'Short-lived single-use email verification codes',
       'Activity history for sign-ins, invites, and schedule edits',
@@ -127,28 +206,28 @@ const HOW_IT_WORKS = [
 
 const USE_CASES = [
   {
-    title: 'Sales & Discovery',
+    title: 'Sales & Pipeline',
     description:
-      'Embed scheduling on landing pages and qualify prospects before the first call with custom intake questions.',
-    icon: Users,
+      'Capture inbound bookings straight into Leads CRM, move deals across custom stages, and keep follow-ups on schedule.',
+    icon: Target,
   },
   {
-    title: 'Client Consulting',
+    title: 'Client Delivery',
     description:
-      'Offer tiered session lengths, share direct join links with teams, and prevent back-to-back fatigue with buffers.',
-    icon: Building2,
+      'Convert won leads into color-coded Kanban projects with timelines, calendars, activity logs, and clear team roles.',
+    icon: Kanban,
   },
   {
-    title: 'Recruiting & Interviews',
+    title: 'Email Outreach',
     description:
-      'Coordinate panels across timezones on Microsoft Teams or Zoom while keeping candidate notes inside your workspace.',
-    icon: Video,
+      'Design branded HTML templates, schedule follow-up sequences, and run AWS SES campaign blasts from one mailbox.',
+    icon: Megaphone,
   },
   {
-    title: 'Embedded Booking',
+    title: 'AI & Automation',
     description:
-      'Add a native light or dark scheduler directly into marketing pages, help centers, or member portals.',
-    icon: Code2,
+      'Summarize schedules and tasks with the built-in assistant or connect external clients securely over MCP.',
+    icon: Bot,
   },
 ];
 
@@ -276,12 +355,12 @@ export function LandingPage({
                 textWrap: 'balance',
               }}
             >
-              Scheduling built for how your team actually meets.
+              One calm workspace for meetings, projects, leads, email, and AI.
             </h1>
             <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-[var(--muted)] sm:text-lg">
-              Share one booking link, let guests choose Microsoft Teams, Zoom, Google Meet, or
-              Webex, embed calendars anywhere, and keep every team workspace protected behind
-              verified sign-in.
+              Share one booking link across ten video channels, move leads into color-coded Kanban
+              projects, send HTML campaigns over AWS SES, and connect external tools through the
+              built-in AI assistant and MCP hub.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-5">
@@ -378,36 +457,39 @@ export function LandingPage({
               className="font-extrabold tracking-tight text-[var(--ink)]"
               style={{ fontSize: 'clamp(1.75rem, 3vw, 2.4rem)', textWrap: 'balance' }}
             >
-              One calm workspace for personal bookings and team scheduling.
+              Six connected suites in one fast workspace.
             </h2>
             <p className="mt-3 text-base leading-relaxed text-[var(--muted)]">
-              Eliminate back-and-forth emails without forcing guests to learn a new tool or create
-              an account.
+              Every tab pairs focused subviews with clean permissions so individuals and teams move
+              from first call to finished delivery without switching apps.
             </p>
           </div>
 
           <div className="mt-10 grid gap-5 md:grid-cols-3">
+            {/* Row 1 */}
             <article className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-7 md:col-span-2">
               <div>
-                <p className="text-xs font-medium text-[var(--muted)]">01. Multi-Platform Meetings</p>
+                <p className="text-xs font-medium text-[var(--muted)]">
+                  01. Multi-Platform Scheduling
+                </p>
                 <h3 className="mt-2 text-xl font-bold tracking-tight">
                   Let guests choose Teams, Zoom, Meet, Webex, or phone on every call
                 </h3>
                 <p className="mt-2 max-w-xl text-sm leading-relaxed text-[var(--muted)]">
-                  Decide which platforms you offer for each meeting type. When someone schedules,
-                  they select their preferred option and immediately receive the join link, meeting
-                  details, and calendar attachment—no manual follow-ups required.
+                  Define event types, weekly hours, blocked dates, buffers, and daily caps. Guests
+                  pick their preferred platform and receive join links and calendar invites
+                  immediately—no account required.
                 </p>
               </div>
-              <div className="mt-6 flex flex-wrap items-center gap-5 border-t border-[var(--line)] pt-4 text-xs font-semibold text-[var(--muted)]">
+              <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[var(--line)] pt-4 text-xs font-semibold text-[var(--muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                  <GoogleCalendarIcon size={15} /> Google Calendar
+                  <GoogleCalendarIcon size={15} /> Google
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <OutlookIcon size={15} /> Outlook 365 &amp; Live
+                  <OutlookIcon size={15} /> Outlook 365
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <YahooIcon size={15} /> Yahoo Calendar
+                  <YahooIcon size={15} /> Yahoo
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <IcsFileIcon size={15} /> Universal .ics
@@ -417,57 +499,128 @@ export function LandingPage({
 
             <article className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-7">
               <div>
-                <p className="text-xs font-medium text-[var(--muted)]">02. Smart Availability</p>
+                <p className="text-xs font-medium text-[var(--muted)]">
+                  02. Projects &amp; Kanban
+                </p>
                 <h3 className="mt-2 text-xl font-bold tracking-tight">
-                  Timezones, buffers, and daily limits handled automatically
+                  Color-coded boards across seven focused views
                 </h3>
                 <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">
-                  Set weekly hours, block holidays, protect focus blocks with buffer time, and cap
-                  daily calls so your calendar always stays balanced.
+                  Customize board, column, card, and label colors, collapse stages, link CRM leads,
+                  and track delivery progress from one workspace.
                 </p>
               </div>
-              <div className="mt-6 flex items-center gap-4 text-[var(--accent)]">
-                <Calendar size={20} aria-hidden="true" />
-                <Globe size={20} aria-hidden="true" />
+              <div className="mt-6 border-t border-[var(--line)] pt-4 text-xs font-medium text-[var(--muted)]">
+                <span className="mb-2 inline-flex text-[var(--accent)]">
+                  <Kanban size={18} aria-hidden="true" />
+                </span>
+                <p className="leading-relaxed">
+                  Board · List · Timeline · Calendar · Analytics · Activity · Settings
+                </p>
               </div>
             </article>
 
+            {/* Row 2 */}
             <article className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-7">
               <div>
-                <p className="text-xs font-medium text-[var(--muted)]">03. Profiles &amp; Branding</p>
+                <p className="text-xs font-medium text-[var(--muted)]">
+                  03. Leads CRM &amp; Pipeline
+                </p>
                 <h3 className="mt-2 text-xl font-bold tracking-tight">
-                  Personal booking pages with custom photos and bios
+                  Move booked prospects straight into active deals
                 </h3>
                 <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">
-                  Upload a crisp headshot, add your role and short bio, and share a memorable link
-                  in light or dark themes tailored to your audience.
+                  Drag leads across editable stages, track follow-ups, export CSV snapshots, and
+                  convert won deals directly into Projects.
                 </p>
               </div>
-              <div className="mt-6">
-                <EmbedSpotSvg size={42} />
+              <div className="mt-6 border-t border-[var(--line)] pt-4 text-xs font-medium text-[var(--muted)]">
+                <span className="mb-2 inline-flex text-[var(--accent)]">
+                  <Target size={18} aria-hidden="true" />
+                </span>
+                <p className="leading-relaxed">Pipeline · List · Follow-ups · Analytics</p>
               </div>
             </article>
 
             <article className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-7 md:col-span-2">
               <div>
-                <p className="text-xs font-medium text-[var(--muted)]">04. Sharing &amp; Website Embeds</p>
+                <p className="text-xs font-medium text-[var(--muted)]">
+                  04. Email Platform &amp; AWS SES Blasting
+                </p>
                 <h3 className="mt-2 text-xl font-bold tracking-tight">
-                  Send email invites, share QR codes, or embed right on your site
+                  Unified mailbox, HTML composer, and scheduled campaign blasts
                 </h3>
                 <p className="mt-2 max-w-xl text-sm leading-relaxed text-[var(--muted)]">
-                  Invite prospects directly by email, hand out scannable QR codes at events, share
-                  one-click join links for existing meetings, or embed MEETLE inline, as a pop-up
-                  overlay, or as a branded booking button on any website.
+                  Compose rich HTML emails with a live sandboxed preview, store branded reusable
+                  templates, queue scheduled deliveries, and run multi-recipient campaigns powered
+                  by your AWS SES SMTP configuration.
                 </p>
               </div>
-              <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 border-t border-[var(--line)] pt-4 text-xs font-medium text-[var(--muted)]">
-                <span>Inline iframe embed</span>
-                <span>·</span>
-                <span>Pop-up booking widget</span>
-                <span>·</span>
-                <span>Scannable QR codes</span>
-                <span>·</span>
-                <span>Direct email invitations</span>
+              <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--line)] pt-4 text-xs font-medium text-[var(--muted)]">
+                <span>Inbox</span>
+                <span aria-hidden="true">·</span>
+                <span>Sent</span>
+                <span aria-hidden="true">·</span>
+                <span>Outbox</span>
+                <span aria-hidden="true">·</span>
+                <span>Scheduled</span>
+                <span aria-hidden="true">·</span>
+                <span>Campaigns</span>
+                <span aria-hidden="true">·</span>
+                <span>Templates</span>
+                <span aria-hidden="true">·</span>
+                <span>Settings</span>
+              </div>
+            </article>
+
+            {/* Row 3 */}
+            <article className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-7 md:col-span-2">
+              <div>
+                <p className="text-xs font-medium text-[var(--muted)]">
+                  05. AI Assistant &amp; MCP Hub
+                </p>
+                <h3 className="mt-2 text-xl font-bold tracking-tight">
+                  Work faster with a connected assistant and secure MCP tools
+                </h3>
+                <p className="mt-2 max-w-xl text-sm leading-relaxed text-[var(--muted)]">
+                  Ask questions across your bookings, projects, and leads, expose structured MCP
+                  tools with revocable hashed tokens, connect external MCP servers, and audit every
+                  request inside one control plane.
+                </p>
+              </div>
+              <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--line)] pt-4 text-xs font-medium text-[var(--muted)]">
+                <span>Assistant</span>
+                <span aria-hidden="true">·</span>
+                <span>MCP Tools</span>
+                <span aria-hidden="true">·</span>
+                <span>Tokens &amp; Clients</span>
+                <span aria-hidden="true">·</span>
+                <span>External Servers</span>
+                <span aria-hidden="true">·</span>
+                <span>Request Log</span>
+              </div>
+            </article>
+
+            <article className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-7">
+              <div>
+                <p className="text-xs font-medium text-[var(--muted)]">
+                  06. Sharing, Embeds &amp; Rules
+                </p>
+                <h3 className="mt-2 text-xl font-bold tracking-tight">
+                  QR codes, website widgets, and smart availability rules
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">
+                  Share personal links, drop inline or pop-up schedulers onto any site, and keep
+                  timezones, buffers, and backups effortless.
+                </p>
+              </div>
+              <div className="mt-6 flex items-center justify-between border-t border-[var(--line)] pt-4">
+                <div className="flex items-center gap-3 text-[var(--accent)]">
+                  <Calendar size={18} aria-hidden="true" />
+                  <Globe size={18} aria-hidden="true" />
+                  <Code2 size={18} aria-hidden="true" />
+                </div>
+                <EmbedSpotSvg size={34} />
               </div>
             </article>
           </div>
@@ -479,8 +632,8 @@ export function LandingPage({
           className="border-y border-[var(--line)] bg-[var(--surface)]/60 py-20"
         >
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
-            <div className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-              <div className="max-w-xl">
+            <div className="flex flex-col gap-5">
+              <div className="max-w-2xl">
                 <h2
                   className="font-extrabold tracking-tight text-[var(--ink)]"
                   style={{ fontSize: 'clamp(1.75rem, 3vw, 2.4rem)', textWrap: 'balance' }}
@@ -488,13 +641,13 @@ export function LandingPage({
                   See MEETLE in action
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">
-                  Explore how guests book meetings and how teams coordinate schedules, roles, and
-                  sign-in protection.
+                  Step through every workspace tab—from public booking and Kanban projects to Leads
+                  CRM, AWS SES email campaigns, AI &amp; MCP tools, and team access protection.
                 </p>
               </div>
 
               <div
-                className="flex w-fit flex-wrap gap-1 rounded-lg bg-[var(--surface2)] p-1"
+                className="flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-lg bg-[var(--surface2)] p-1"
                 role="tablist"
                 aria-label="Product tour views"
               >
@@ -517,13 +670,13 @@ export function LandingPage({
               </div>
             </div>
 
-            <div className="mt-8 grid items-stretch gap-8 lg:grid-cols-[1.55fr_1fr]">
+            <div className="mt-7 grid items-stretch gap-7 lg:grid-cols-[1.55fr_1fr]">
               <div className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--surface)]">
                 <ResilientImage
                   src={activeSlide.image}
                   alt={activeSlide.alt}
                   fallbackTitle={activeSlide.title}
-                  className="h-full min-h-[260px] w-full object-cover"
+                  className="aspect-[16/9] h-full w-full object-cover"
                 />
               </div>
 
@@ -535,7 +688,12 @@ export function LandingPage({
                     {activeSlide.description}
                   </p>
 
-                  <ul className="mt-6 space-y-3 text-sm text-[var(--ink)]">
+                  <p className="mt-5 border-t border-[var(--line)] pt-4 text-xs font-medium leading-relaxed text-[var(--muted)]">
+                    <span className="font-semibold text-[var(--ink)]">Subtabs: </span>
+                    {activeSlide.subtabs.join(' · ')}
+                  </p>
+
+                  <ul className="mt-5 space-y-3 text-sm text-[var(--ink)]">
                     {activeSlide.highlights.map((point) => (
                       <li key={point} className="flex items-start gap-2.5">
                         <Check
@@ -555,7 +713,7 @@ export function LandingPage({
                     onClick={() => onNavigate(primaryTarget)}
                     className="inline-flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[var(--ink)] px-5 py-2.5 text-sm font-semibold text-[var(--bg)] transition-opacity hover:opacity-90"
                   >
-                    {isAuthenticated ? 'Open Dashboard' : 'Start scheduling'}
+                    {isAuthenticated ? 'Open Dashboard' : 'Open workspace'}
                     <ArrowRight size={15} />
                   </button>
                 </div>
@@ -725,8 +883,8 @@ export function LandingPage({
                 </span>
               </div>
               <p className="mt-3 max-w-xs text-xs leading-relaxed text-[var(--muted)]">
-                Simple, secure multi-platform scheduling for individuals, consultants, and growing
-                teams.
+                Connected scheduling, Kanban projects, Leads CRM, AWS SES email campaigns, and AI
+                &amp; MCP tools for modern teams.
               </p>
             </div>
 

@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowLeftRight,
   Bell,
+  Bot,
   Building2,
   Calendar,
   Check,
   Clock,
+  GitBranch,
+  Kanban,
   LayoutList,
   LogOut,
+  Mail,
   Moon,
+  PlugZap,
   Plus,
   Settings as SettingsIcon,
   Share2,
   Shield,
+  Sliders,
   Sun,
+  Target,
   User,
+  Users,
 } from 'lucide-react';
 import type {
   AuthSessionResponse,
@@ -22,7 +31,9 @@ import type {
   DayAvailability,
   EventType,
   MembershipWithTenant,
+  PlatformConfig,
   PlatformId,
+  PublicPlatformSettings,
   Role,
   SafeUser,
   Settings,
@@ -41,11 +52,15 @@ import { LandingPage } from './components/LandingPage.tsx';
 import { LoginPage } from './components/LoginPage.tsx';
 import { BookingFlow, type BookingStep } from './components/BookingFlow.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
+import { ProjectsView } from './components/ProjectsView.tsx';
+import { LeadsView } from './components/LeadsView.tsx';
+import { AssistantMcpView } from './components/AssistantMcpView.tsx';
+import { EmailPlatformView } from './components/EmailPlatformView.tsx';
 import { AvailabilityView } from './components/AvailabilityView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { NotificationsView } from './components/NotificationsView.tsx';
 import { AdminConsole } from './components/AdminConsole.tsx';
-import { PlatformAdminView } from './components/PlatformAdminView.tsx';
+import { PlatformAdminView, type PlatformTab } from './components/PlatformAdminView.tsx';
 import { EventTypeModal } from './components/EventTypeModal.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 import { ShareEmbedModal } from './components/ShareEmbedModal.tsx';
@@ -61,6 +76,10 @@ type AppRoute =
   | 'login'
   | 'book'
   | 'dashboard'
+  | 'projects'
+  | 'leads'
+  | 'email'
+  | 'assistant'
   | 'availability'
   | 'profile'
   | 'settings'
@@ -70,6 +89,10 @@ type AppRoute =
 
 const PROTECTED_ROUTES: Set<AppRoute> = new Set([
   'dashboard',
+  'projects',
+  'leads',
+  'email',
+  'assistant',
   'availability',
   'profile',
   'settings',
@@ -78,11 +101,53 @@ const PROTECTED_ROUTES: Set<AppRoute> = new Set([
   'platform_admin',
 ]);
 
+function parsePlatformTab(pathname: string): PlatformTab {
+  const clean = pathname.replace(/\/+$/, '');
+  switch (clean) {
+    case '/platform-admin/users':
+      return 'users';
+    case '/platform-admin/workspaces':
+      return 'tenants';
+    case '/platform-admin/health':
+      return 'health';
+    case '/platform-admin/bindings':
+      return 'bindings';
+    case '/platform-admin/settings':
+      return 'settings';
+    case '/platform-admin/audit':
+      return 'audit';
+    default:
+      return 'overview';
+  }
+}
+
+function platformTabPath(tab: PlatformTab): string {
+  switch (tab) {
+    case 'users':
+      return '/platform-admin/users';
+    case 'tenants':
+      return '/platform-admin/workspaces';
+    case 'health':
+      return '/platform-admin/health';
+    case 'bindings':
+      return '/platform-admin/bindings';
+    case 'settings':
+      return '/platform-admin/settings';
+    case 'audit':
+      return '/platform-admin/audit';
+    default:
+      return '/platform-admin';
+  }
+}
+
 function parseRoute(pathname: string, search: string): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
   if (clean === '/' && (params.has('host') || params.has('event'))) return 'book';
   if (clean === '/' && params.has('invite')) return 'login';
+  if (clean === '/platform-admin' || clean.startsWith('/platform-admin/') || clean === '/super-admin') {
+    return 'platform_admin';
+  }
   switch (clean) {
     case '/login':
     case '/signin':
@@ -93,6 +158,18 @@ function parseRoute(pathname: string, search: string): AppRoute {
     case '/dashboard':
     case '/bookings':
       return 'dashboard';
+    case '/projects':
+      return 'projects';
+    case '/leads':
+      return 'leads';
+    case '/email':
+    case '/mail':
+    case '/campaigns':
+      return 'email';
+    case '/assistant':
+    case '/ai':
+    case '/mcp':
+      return 'assistant';
     case '/availability':
       return 'availability';
     case '/profile':
@@ -103,9 +180,6 @@ function parseRoute(pathname: string, search: string): AppRoute {
       return 'notifications';
     case '/admin':
       return 'admin';
-    case '/platform-admin':
-    case '/super-admin':
-      return 'platform_admin';
     default:
       return 'landing';
   }
@@ -140,6 +214,7 @@ export default function App() {
   const [memberships, setMemberships] = useState<MembershipWithTenant[]>([]);
   const [setupRequired, setSetupRequired] = useState<boolean>(false);
   const [smtpStatus, setSmtpStatus] = useState<SmtpStatus | null>(null);
+  const [platformSettings, setPlatformSettings] = useState<PublicPlatformSettings | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState<number>(0);
 
   // Domain state
@@ -205,14 +280,22 @@ export default function App() {
     }
   }, [route, authUser, pathname, search, navigate]);
 
-  // Redirect signed-in users away from /login straight to /dashboard
+  // Redirect signed-in users away from /login based on their resolved role
   useEffect(() => {
     if (route === 'login' && authUser) {
       const next = new URLSearchParams(search).get('next');
-      const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
-      navigate(safeNext, true);
+      const isSuper = activeRole === 'super_admin' || memberships.some((m) => m.role === 'super_admin' && m.status === 'active');
+      let target = isSuper ? '/platform-admin' : '/dashboard';
+      if (next && next.startsWith('/') && !next.startsWith('//')) {
+        if (next.startsWith('/platform-admin') || next.startsWith('/super-admin')) {
+          target = isSuper ? next : '/dashboard';
+        } else if (!isSuper) {
+          target = next;
+        }
+      }
+      navigate(target, true);
     }
-  }, [route, authUser, search, navigate]);
+  }, [route, authUser, activeRole, memberships, search, navigate]);
 
   function toast(msg: string) {
     const id = makeId();
@@ -254,6 +337,7 @@ export default function App() {
       if (data.tenant && !activeTenant) setActiveTenant(data.tenant);
       if (typeof data.setupRequired === 'boolean') setSetupRequired(data.setupRequired);
       if (data.smtpStatus) setSmtpStatus(data.smtpStatus);
+      if (data.platformSettings) setPlatformSettings(data.platformSettings);
       if (typeof data.unreadNotifications === 'number') {
         setUnreadNotifications(data.unreadNotifications);
       }
@@ -310,7 +394,19 @@ export default function App() {
   async function handleAuthenticated(session: AuthSessionResponse) {
     const params = new URLSearchParams(search);
     const next = params.get('next');
-    const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
+    const isSuper = Boolean(
+      session.isPlatformAdmin ||
+      session.activeRole === 'super_admin' ||
+      session.memberships.some((m) => m.role === 'super_admin' && m.status === 'active'),
+    );
+    let target: string = session.defaultRoute || (isSuper ? '/platform-admin' : '/dashboard');
+    if (next && next.startsWith('/') && !next.startsWith('//')) {
+      if (next.startsWith('/platform-admin') || next.startsWith('/super-admin')) {
+        target = isSuper ? next : '/dashboard';
+      } else if (!isSuper) {
+        target = next;
+      }
+    }
 
     setAuthToken(session.token);
     setAuthUser(session.user);
@@ -319,8 +415,12 @@ export default function App() {
     setMemberships(session.memberships);
     setSetupRequired(false);
     await refreshBootstrap();
-    navigate(safeNext, true);
-    toast(`Welcome, ${session.user.name.split(' ')[0]} (${ROLE_META[session.activeRole].label})`);
+    navigate(target, true);
+    toast(
+      isSuper
+        ? `Signed in to Control Plane · ${session.user.name.split(' ')[0]}`
+        : `Welcome, ${session.user.name.split(' ')[0]} (${ROLE_META[session.activeRole].label})`,
+    );
   }
 
   async function handleSwitchTenant(tenantId: string) {
@@ -584,6 +684,7 @@ export default function App() {
           smtpStatus={smtpStatus}
           inviteToken={inviteToken}
           redirectReason={redirectReason}
+          platformSettings={platformSettings}
           onNavigate={navigate}
           onAuthenticated={(session) => void handleAuthenticated(session)}
         />
@@ -602,6 +703,10 @@ export default function App() {
     login: 'Sign in',
     book: 'Booking Page',
     dashboard: 'Dashboard',
+    projects: 'Projects',
+    leads: 'Leads',
+    email: 'Email',
+    assistant: 'AI & MCP',
     availability: 'Availability',
     profile: 'Profile',
     settings: 'Settings',
@@ -612,6 +717,10 @@ export default function App() {
 
   const navItems: Array<{ key: AppRoute; path: string; label: string; Icon: typeof Calendar; badge?: number }> = [
     { key: 'dashboard', path: '/dashboard', label: 'Dashboard', Icon: LayoutList, badge: upcomingCount || undefined },
+    { key: 'projects', path: '/projects', label: 'Projects', Icon: Kanban },
+    { key: 'leads', path: '/leads', label: 'Leads', Icon: Target },
+    { key: 'email', path: '/email', label: 'Email', Icon: Mail },
+    { key: 'assistant', path: '/assistant', label: 'AI & MCP', Icon: Bot },
     { key: 'book', path: '/book', label: 'Book Page', Icon: Calendar },
     { key: 'availability', path: '/availability', label: 'Availability', Icon: Clock },
     { key: 'notifications', path: '/notifications', label: 'Alerts', Icon: Bell, badge: unreadNotifications || undefined },
@@ -704,6 +813,7 @@ export default function App() {
           bookings={bookings}
           eventTypes={eventTypes}
           settings={settings}
+          features={platformSettings?.features}
           canManageEvents={canManageEvents}
           isRefreshing={refreshing}
           onRefresh={() => void refreshBootstrap(undefined, true)}
@@ -730,6 +840,37 @@ export default function App() {
             setStep('events');
             navigate('/book');
           }}
+        />
+      )}
+
+      {route === 'projects' && authUser && activeRole && (
+        <ProjectsView
+          bookings={bookings}
+          activeRole={activeRole}
+          onToast={toast}
+        />
+      )}
+
+      {route === 'leads' && authUser && activeRole && (
+        <LeadsView
+          bookings={bookings}
+          activeRole={activeRole}
+          onToast={toast}
+        />
+      )}
+
+      {route === 'email' && authUser && activeRole && (
+        <EmailPlatformView
+          activeRole={activeRole}
+          userEmail={authUser.email}
+          onToast={toast}
+        />
+      )}
+
+      {route === 'assistant' && authUser && activeRole && (
+        <AssistantMcpView
+          activeRole={activeRole}
+          onToast={toast}
         />
       )}
 
@@ -777,6 +918,7 @@ export default function App() {
           timezone={timezone}
           liveProviders={liveProviders}
           storageMode={storageMode}
+          features={platformSettings?.features}
           saving={savingSettings}
           onChangeSettings={setSettings}
           onSave={() => saveSettingsPayload(settings, hours, blocked, timezone, 'Settings saved')}
@@ -817,7 +959,22 @@ export default function App() {
           <PlatformAdminView
             currentUserId={authUser.id}
             activeTenantId={activeTenant.id}
-            onSwitchTenant={handleSwitchTenant}
+            activeTab={parsePlatformTab(pathname)}
+            onTabChange={(nextTab) => navigate(platformTabPath(nextTab))}
+            onSwitchTenant={async (tenantId) => {
+              await handleSwitchTenant(tenantId);
+              navigate('/dashboard');
+            }}
+            onConfigUpdated={(cfg: PlatformConfig) => {
+              setPlatformSettings({
+                platformName: cfg.platformName,
+                supportEmail: cfg.supportEmail,
+                maintenanceMode: cfg.maintenanceMode,
+                maintenanceMessage: cfg.maintenanceMessage,
+                allowPublicSignup: cfg.allowPublicSignup,
+                features: { ...cfg.features },
+              });
+            }}
             onToast={toast}
           />
         ) : (
@@ -839,6 +996,181 @@ export default function App() {
       )}
     </>
   );
+
+  const isDedicatedPlatformShell = Boolean(
+    route === 'platform_admin' && authUser && activeTenant && activeRole === 'super_admin',
+  );
+  const activePlatformTab = parsePlatformTab(pathname);
+  const platformNavItems: Array<{ key: PlatformTab; label: string; Icon: typeof Activity }> = [
+    { key: 'overview', label: 'Topology & Overview', Icon: GitBranch },
+    { key: 'users', label: 'Users & Admins', Icon: Users },
+    { key: 'tenants', label: 'Workspaces', Icon: Building2 },
+    { key: 'health', label: 'Health & Flows', Icon: Activity },
+    { key: 'bindings', label: 'Bindings', Icon: PlugZap },
+    { key: 'settings', label: 'Settings', Icon: Sliders },
+    { key: 'audit', label: 'Global Audit', Icon: Shield },
+  ];
+
+  // Dedicated Super Admin / Platform Control Plane Shell
+  if (isDedicatedPlatformShell && authUser && activeTenant && activeRole) {
+    return (
+      <div
+        data-theme={activeDark ? 'dark' : 'light'}
+        className="min-h-screen overflow-x-clip bg-[var(--bg)] text-[var(--ink)] transition-colors"
+      >
+        <div className="flex min-h-screen flex-col lg:flex-row">
+          <aside className="hidden w-64 shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)] lg:flex">
+            <div className="flex h-16 items-center justify-between border-b border-[var(--line)] px-5">
+              <a
+                href="/platform-admin"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('/platform-admin');
+                }}
+                className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-extrabold tracking-[0.14em] text-[var(--ink)]"
+              >
+                <MeetleLogoMark size={24} />
+                <span>{platformSettings?.platformName || 'MEETLE'}</span>
+              </a>
+            </div>
+            <div className="border-b border-[var(--line)] px-4 py-3">
+              <div className="flex items-center gap-2 rounded-xl bg-[#7c3aed]/10 px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#7c3aed]">
+                <Shield size={13} className="shrink-0" />
+                Platform Control Plane
+              </div>
+            </div>
+            <nav className="flex-1 space-y-1 p-3" aria-label="Platform Admin navigation">
+              {platformNavItems.map(({ key, label, Icon }) => {
+                const active = activePlatformTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => navigate(platformTabPath(key))}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+                      active
+                        ? 'bg-[#7c3aed]/12 text-[#7c3aed]'
+                        : 'text-[var(--muted)] hover:bg-[var(--surface2)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    <Icon size={17} />
+                    {label}
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="space-y-3 border-t border-[var(--line)] p-4">
+              <button
+                type="button"
+                onClick={() => navigate('/dashboard')}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-xs font-semibold transition hover:border-[var(--accent)]"
+              >
+                <ArrowLeftRight size={13} /> Open Workspace View
+              </button>
+              <div className="flex items-center gap-2.5 px-1">
+                <Avatar src={authUser.avatarUrl} name={authUser.name} initials={authUser.initials} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-bold">{authUser.name}</p>
+                  <p className="truncate text-[11px] text-[#7c3aed] font-semibold">Super Admin</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDark((prev) => !prev)}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] px-3 py-2 text-xs font-semibold transition hover:border-[#7c3aed]"
+                >
+                  {dark ? <Sun size={13} /> : <Moon size={13} />}
+                  {dark ? 'Light' : 'Dark'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] px-3 py-2 text-xs font-semibold transition hover:border-[var(--danger)] hover:text-[var(--danger)]"
+                >
+                  <LogOut size={13} /> Sign out
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          <div className="flex min-w-0 flex-1 flex-col">
+            <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--surface)] lg:hidden">
+              <div className="flex h-14 items-center justify-between gap-2 px-4 sm:px-6">
+                <div className="flex min-w-0 items-center gap-2">
+                  <MeetleLogoMark size={22} />
+                  <span className="truncate text-sm font-extrabold tracking-tight">Control Plane</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/dashboard')}
+                    aria-label="Open Workspace View"
+                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-[var(--line)] px-2.5 text-[11px] font-semibold"
+                  >
+                    <ArrowLeftRight size={13} /> Workspace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDark((prev) => !prev)}
+                    aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--line)]"
+                  >
+                    {dark ? <Sun size={14} /> : <Moon size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    aria-label="Sign out"
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--line)] text-[var(--muted)] hover:text-[var(--danger)]"
+                  >
+                    <LogOut size={14} />
+                  </button>
+                </div>
+              </div>
+              <nav className="flex gap-1 overflow-x-auto border-t border-[var(--line)] bg-[var(--bg)] px-3 py-2 sm:px-6" aria-label="Mobile Platform Admin navigation">
+                {platformNavItems.map(({ key, label, Icon }) => {
+                  const active = activePlatformTab === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => navigate(platformTabPath(key))}
+                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        active ? 'bg-[#7c3aed] text-white' : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      <Icon size={13} />
+                      {label}
+                    </button>
+                  );
+                })}
+              </nav>
+            </header>
+
+            <header className="hidden h-16 items-center justify-between gap-4 border-b border-[var(--line)] bg-[var(--bg)] px-8 lg:flex">
+              <div className="flex items-center gap-2 text-sm">
+                <span className="font-semibold text-[#7c3aed]">Control Plane</span>
+                <span aria-hidden="true" className="text-[var(--line)]">/</span>
+                <span className="font-bold text-[var(--ink)]">
+                  {platformNavItems.find((i) => i.key === activePlatformTab)?.label || 'Overview'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
+                <span>Signed in as</span>
+                <span className="font-bold text-[var(--ink)]">{authUser.email}</span>
+              </div>
+            </header>
+
+            <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-4 pb-16 pt-6 sm:px-6 lg:px-8 lg:pt-8">
+              {mainContent}
+            </main>
+          </div>
+        </div>
+        {toastPortal}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1084,7 +1416,12 @@ export default function App() {
               </div>
             </header>
 
-            <main className="mx-auto w-full min-w-0 max-w-6xl flex-1 px-4 pb-16 pt-6 sm:px-6 lg:px-8 lg:pt-8">
+            <main className={`mx-auto w-full min-w-0 flex-1 px-4 pb-16 pt-6 sm:px-6 lg:px-8 lg:pt-8 ${route === 'projects' || route === 'leads' || route === 'email' ? 'max-w-[1440px]' : 'max-w-6xl'}`}>
+              {platformSettings?.maintenanceMode && (
+                <div className="mb-5 rounded-xl border border-[#c99a2e]/40 bg-[#c99a2e]/10 px-4 py-3 text-xs font-semibold text-[#9a7215]">
+                  {platformSettings.maintenanceMessage || 'Scheduled platform maintenance is in progress.'}
+                </div>
+              )}
               {mainContent}
             </main>
           </div>

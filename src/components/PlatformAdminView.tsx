@@ -10,12 +10,16 @@ import {
   Mail,
   Pause,
   Play,
+  PlugZap,
+  Plus,
   RefreshCw,
   Search,
   Server,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
+  Trash2,
   UserCheck,
   Users,
   UserX,
@@ -23,6 +27,7 @@ import {
 } from 'lucide-react';
 import type {
   PlatformActivityEntry,
+  PlatformConfig,
   PlatformGraphEdge,
   PlatformGraphNode,
   PlatformOverview,
@@ -35,15 +40,19 @@ import { api } from '../lib/api.ts';
 import { ALL_ROLES, ROLE_META } from '../lib/rbac.ts';
 import { Avatar } from './Avatar.tsx';
 import { MeetleAnimatedLoader, MeetleErrorShieldSvg } from './MeetleIcons.tsx';
+import { PlatformBindingsPanel, PlatformSettingsPanel } from './PlatformSettingsPanel.tsx';
 
-type PlatformTab = 'overview' | 'users' | 'tenants' | 'health' | 'audit';
+export type PlatformTab = 'overview' | 'users' | 'tenants' | 'health' | 'bindings' | 'settings' | 'audit';
 type EdgeFilter = 'all' | 'identity' | 'platforms' | 'services';
 type UserFilter = 'all' | 'super_admin' | 'org_admin' | 'member' | 'mfa' | 'suspended';
 
 interface PlatformAdminViewProps {
   currentUserId: string;
   activeTenantId: string;
+  activeTab?: PlatformTab;
+  onTabChange?: (tab: PlatformTab) => void;
   onSwitchTenant: (tenantId: string) => Promise<void> | void;
+  onConfigUpdated?: (cfg: PlatformConfig) => void;
   onToast: (msg: string) => void;
 }
 
@@ -601,16 +610,25 @@ function BondingTopologyGraph({
 export function PlatformAdminView({
   currentUserId,
   activeTenantId,
+  activeTab,
+  onTabChange,
   onSwitchTenant,
+  onConfigUpdated,
   onToast,
 }: PlatformAdminViewProps) {
   const reducedMotion = usePrefersReducedMotion();
-  const [tab, setTab] = useState<PlatformTab>('overview');
+  const [internalTab, setInternalTab] = useState<PlatformTab>('overview');
+  const tab: PlatformTab = activeTab ?? internalTab;
+  const setTab = (next: PlatformTab) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [overview, setOverview] = useState<PlatformOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(true);
+  const [pollingSeconds, setPollingSeconds] = useState(8);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [liveHistory, setLiveHistory] = useState<LivePulsePoint[]>([]);
 
@@ -622,7 +640,14 @@ export function PlatformAdminView({
   // User directory controls
   const [userFilter, setUserFilter] = useState<UserFilter>('all');
   const [userQuery, setUserQuery] = useState('');
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  // Workspace creation controls
+  const [showNewTenant, setShowNewTenant] = useState(false);
+  const [newTenantName, setNewTenantName] = useState('');
+  const [newTenantDomain, setNewTenantDomain] = useState('');
+  const [newTenantPlan, setNewTenantPlan] = useState<Tenant['plan']>('business');
 
   // Audit controls
   const [auditQuery, setAuditQuery] = useState('');
@@ -675,11 +700,57 @@ export function PlatformAdminView({
 
   useEffect(() => {
     if (!live) return;
+    const ms = Math.max(4, Math.min(60, pollingSeconds)) * 1000;
     const id = window.setInterval(() => {
       void loadOverview(false);
-    }, 8000);
+    }, ms);
     return () => window.clearInterval(id);
-  }, [live, loadOverview]);
+  }, [live, pollingSeconds, loadOverview]);
+
+  const handleConfigSynced = useCallback(
+    (cfg: PlatformConfig) => {
+      setPollingSeconds(Math.max(4, Math.min(60, cfg.livePollingSeconds || 8)));
+      onConfigUpdated?.(cfg);
+    },
+    [onConfigUpdated],
+  );
+
+  const handleDeleteUser = async (user: PlatformUserSummary) => {
+    const key = `del:${user.id}`;
+    setBusyKey(key);
+    try {
+      await api.platformDeleteUser(user.id);
+      setConfirmDeleteUserId(null);
+      onToast(`Removed user ${user.email}`);
+      await loadOverview(true);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not delete user.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCreateTenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTenantName.trim()) return;
+    setBusyKey('create-tenant');
+    try {
+      await api.platformCreateTenant({
+        name: newTenantName.trim(),
+        domain: newTenantDomain.trim() || undefined,
+        plan: newTenantPlan,
+      });
+      setNewTenantName('');
+      setNewTenantDomain('');
+      setShowNewTenant(false);
+      onToast(`Provisioned workspace "${newTenantName.trim()}"`);
+      await loadOverview(true);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not provision workspace.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleUpdateUser = async (
     user: PlatformUserSummary,
@@ -830,6 +901,8 @@ export function PlatformAdminView({
     { key: 'users', label: `Users & Admins (${totals.users})`, Icon: Users },
     { key: 'tenants', label: `Workspaces (${totals.tenants})`, Icon: Building2 },
     { key: 'health', label: 'Health & Flows', Icon: Activity },
+    { key: 'bindings', label: 'Bindings', Icon: PlugZap },
+    { key: 'settings', label: 'Settings', Icon: Sliders },
     { key: 'audit', label: `Global Audit (${totals.auditEvents})`, Icon: Shield },
   ];
 
@@ -873,7 +946,7 @@ export function PlatformAdminView({
                       : 'bg-[#c0392b]'
                 } ${live && !reducedMotion ? 'animate-pulse' : ''}`}
               />
-              {live ? 'Live · 8s' : 'Paused'}
+              {live ? `Live · ${pollingSeconds}s` : 'Paused'}
             </span>
           </div>
           <p className="mt-1.5 text-xs text-[var(--muted)]">
@@ -1310,6 +1383,37 @@ export function PlatformAdminView({
                           >
                             {user.status === 'active' ? 'Suspend' : 'Reactivate'}
                           </button>
+                          {!isSelf && (
+                            confirmDeleteUserId === user.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `del:${user.id}`}
+                                  onClick={() => void handleDeleteUser(user)}
+                                  className="rounded-lg bg-[var(--danger)] px-2.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-60"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserId(null)}
+                                  className="rounded-lg border border-[var(--line)] px-2 py-1.5 text-[11px] font-semibold text-[var(--muted)]"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                title={`Remove ${user.email}`}
+                                aria-label={`Remove ${user.email}`}
+                                onClick={() => setConfirmDeleteUserId(user.id)}
+                                className="inline-flex items-center justify-center rounded-lg border border-[var(--line)] p-1.5 text-[var(--muted)] transition hover:border-[var(--danger)] hover:text-[var(--danger)]"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1330,8 +1434,74 @@ export function PlatformAdminView({
 
       {/* TAB: WORKSPACES */}
       {tab === 'tenants' && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {overview.tenants.map((t) => {
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-base font-extrabold">Multi-Tenant Workspaces</h2>
+              <p className="text-xs text-[var(--muted)]">Provision new workspaces, enforce MFA/SSO policies, and switch context cleanly.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowNewTenant((prev) => !prev)}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#7c3aed] px-3.5 py-2 text-xs font-semibold text-white transition hover:opacity-90"
+            >
+              <Plus size={14} /> {showNewTenant ? 'Cancel' : 'New workspace'}
+            </button>
+          </div>
+
+          {showNewTenant && (
+            <form
+              onSubmit={(e) => void handleCreateTenant(e)}
+              className="grid grid-cols-1 gap-3 rounded-2xl border border-[#7c3aed]/35 bg-[var(--surface)] p-4 sm:grid-cols-4 sm:items-end"
+            >
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[var(--muted)]" htmlFor="new-tn-name">Workspace Name</label>
+                <input
+                  id="new-tn-name"
+                  type="text"
+                  required
+                  value={newTenantName}
+                  onChange={(e) => setNewTenantName(e.target.value)}
+                  placeholder="Acme Corp"
+                  className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-xs outline-none focus:border-[#7c3aed]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[var(--muted)]" htmlFor="new-tn-domain">Domain (optional)</label>
+                <input
+                  id="new-tn-domain"
+                  type="text"
+                  value={newTenantDomain}
+                  onChange={(e) => setNewTenantDomain(e.target.value)}
+                  placeholder="acme.com"
+                  className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-xs outline-none focus:border-[#7c3aed]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[var(--muted)]" htmlFor="new-tn-plan">Plan</label>
+                <select
+                  id="new-tn-plan"
+                  value={newTenantPlan}
+                  onChange={(e) => setNewTenantPlan(e.target.value as Tenant['plan'])}
+                  className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-xs font-semibold outline-none focus:border-[#7c3aed]"
+                >
+                  <option value="starter">Starter</option>
+                  <option value="business">Business</option>
+                  <option value="enterprise">Enterprise</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={busyKey === 'create-tenant'}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-ink)] disabled:opacity-60"
+              >
+                <Plus size={14} /> {busyKey === 'create-tenant' ? 'Provisioning…' : 'Create'}
+              </button>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {overview.tenants.map((t) => {
             const isActive = t.id === activeTenantId;
             return (
               <div
@@ -1443,6 +1613,7 @@ export function PlatformAdminView({
               </div>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -1525,6 +1696,16 @@ export function PlatformAdminView({
             </div>
           </section>
         </div>
+      )}
+
+      {/* TAB: BINDINGS */}
+      {tab === 'bindings' && (
+        <PlatformBindingsPanel onToast={onToast} onConfigSynced={handleConfigSynced} />
+      )}
+
+      {/* TAB: SETTINGS */}
+      {tab === 'settings' && (
+        <PlatformSettingsPanel onToast={onToast} onConfigSynced={handleConfigSynced} />
       )}
 
       {/* TAB: GLOBAL AUDIT */}

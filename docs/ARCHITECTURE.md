@@ -2,42 +2,68 @@
 
 ## Overview
 
-MEETLE is designed around a **single shared domain core** that runs identically across local Node.js development and Cloudflare's global edge runtime:
+MEETLE runs a **shared domain core** across local Node.js development and Cloudflare's edge runtime with API route parity:
 
 ```text
-Browser (React 19 + TypeScript + Tailwind v4)
-          │
-          │  /api/*
-          ▼
-   ┌──────────────────────────┬──────────────────────────┐
-   │  Node.js Express Server  │  Cloudflare Pages Worker │
-   │  server.ts               │  functions/api/[[route]] │
-   └─────────────┬────────────┴────────────┬─────────────┘
-                 │                         │
-                 └───────────┬─────────────┘
-                             ▼
-                  server/meetle-core.ts
-        (Validation, Web-standard fetch providers,
-         instant link fallback, storage interface)
-                             │
-                ┌────────────┴────────────┐
-                ▼                         ▼
-         In-Memory Store           Cloudflare D1
-     (zero-config preview)     (functions/schema.sql)
+Web (React 19 + Tailwind v4)   iOS (Application/iOS)   Android (Application/Android)
+            │                           │                           │
+            └───────────────────────────┼───────────────────────────┘
+                                        │  /api/*
+                                        ▼
+                 ┌──────────────────────────┬──────────────────────────┐
+                 │  Node.js Express Server  │  Cloudflare Pages Worker │
+                 │  server.ts (+ scheduler) │  functions/api/[[route]] │
+                 └─────────────┬────────────┴────────────┬─────────────┘
+                               │                         │
+                               └───────────┬─────────────┘
+                                           ▼
+     server/meetle-core.ts · auth-core.ts · enterprise-store.ts · mailer.ts
+   email-platform.ts · mcp-engine.ts · platform-analytics.ts · gemini-assistant.ts
+                      server/smtp-node.ts (Node.js only)
+                                           │
+                              ┌────────────┴────────────┐
+                              ▼                         ▼
+                       In-Memory Store           Cloudflare D1
+                   (zero-config preview)     (optional binding)
 ```
 
-## Key Design Decisions
+## Module Responsibilities
 
-1. **Web-Standard Backend Core (`server/meetle-core.ts`)**: Uses only standard APIs (`fetch`, `crypto.getRandomValues`, `URL`, `URLSearchParams`) so zero code duplication is needed between Express and Cloudflare Workers.
-2. **Multi-Platform Strategy (`src/lib/platforms.ts`)**: Every event type defines a default `location` and an `allowedPlatforms` list. Guests can switch platforms right inside the calendar or booking form, and rescheduling to a new platform automatically provisions a fresh meeting link.
-3. **Resilient Provider Provisioning**: Live API integrations (Microsoft Graph for Teams, Zoom S2S OAuth, Google Calendar for Meet, Webex API) automatically fall back to deterministic instant link generation when secrets are absent.
-4. **Calendar Interoperability (`src/lib/calendar.ts`)**: Generates deeplinks for Google Calendar, Outlook Live, Microsoft 365 / Teams (`outlook.office.com`), Yahoo Calendar, and RFC 5545 `.ics` files with proper text escaping.
+| Module | Responsibility |
+|---|---|
+| `server/auth-core.ts` | Password hashing, HMAC-SHA256 Bearer tokens, OTP generation/salted hashing, constant-time checks |
+| `server/meetle-core.ts` | Web-standard validation, slugging, and meeting provider link provisioning (with Instant Link fallback) |
+| `server/enterprise-store.ts` | Multi-tenant store covering users, workspaces, RBAC, bookings, event types, projects, leads, email messages/templates/campaigns/settings, MCP configs/tokens/servers/logs, notifications, and audit logs |
+| `server/mailer.ts` | Table-based branded AWS SES SMTP–compatible HTML templates for OTP, resets, alerts, invites, and bookings |
+| `server/email-platform.ts` | HTML sanitizer, plain-text converter, `{{merge_tag}}` interpolation, and campaign HTML wrapper |
+| `server/smtp-node.ts` | Node.js `nodemailer` transport for AWS SES SMTP (used exclusively by `server.ts`) |
+| `server/mcp-engine.ts` | JSON-RPC 2.0 MCP server, tool registry, SHA-256 token hashing, public URL validator, and read-only AI context builder |
+| `server/gemini-assistant.ts` | Server-side Gemini (`@google/genai` `gemini-helium`) client for workspace AI chat |
+| `server/platform-analytics.ts` | Super Admin bonding topology graph, health telemetry, and global config sanitization |
+
+## Frontend Tab & Subtab Architecture
+
+Every major workspace tab organizes dense workflows into clean, single-line underline subtabs:
+
+- **Dashboard**: `Meetings`, `Event types`, `Platforms`, `Insights`
+- **Projects**: `Board`, `List`, `Timeline`, `Calendar`, `Analytics`, `Activity`, `Settings`
+- **Leads**: `Pipeline`, `List`, `Follow-ups`, `Analytics`
+- **Email**: `Inbox`, `Sent`, `Outbox`, `Scheduled`, `Campaigns`, `Templates`, `Settings`
+- **AI & MCP**: `Assistant`, `MCP Tools`, `Tokens & Clients`, `External Servers`, `Request Log`
+- **Availability**: `Weekly Hours`, `Blocked Dates`, `Timezone & Rules`
+- **Settings**: `Host Profile`, `Meeting Platforms`, `Booking Rules`, `Share & Backup`
+- **Profile**: `Public Profile`, `Security & 2FA`, `Password`
+- **Admin**: `Team & RBAC` (`Members`, `Invites`, `Role Matrix`), `Workspaces` (`Current Policy`, `All Workspaces`), `Email & outbox` (`SMTP & Test`, `Outbox`, `Templates`), `Audit log`
+- **Platform Admin**: `Overview & Topology`, `Users & Admins`, `Workspaces`, `Health & Flows`, `Bindings`, `Settings`, `Global Audit`
 
 ## Security Safeguards
 
-- All OAuth tokens and API secrets remain strictly server-side (`process.env` or Cloudflare Worker secrets) and are never exposed to the browser or committed to Git.
-- `/api/health` only reports boolean provider availability flags.
-- All user-supplied URLs (custom meeting URLs) are validated to allow only `http:` and `https:` schemes.
-- All Cloudflare D1 queries use parameterized prepared statements (`.bind(...)`).
-- Input payloads for bookings, event types, emails, dates, times, and durations are validated and bounded server-side before storage.
-- `public/_headers` sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: no-store` on API responses.
+- All API secrets, OAuth credentials, `GEMINI_API_KEY`, `EMAIL_INBOUND_SECRET`, and AWS SES SMTP credentials stay strictly server-side (`process.env` or Cloudflare secrets).
+- `/api/health` returns only `{ "status": "ok" }` with no runtime or provider disclosure.
+- HTTP security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `Strict-Transport-Security` in production, and `X-Frame-Options: SAMEORIGIN`) apply server-side; `X-Frame-Options` is omitted only on `/book?embed=1`.
+- Email HTML bodies are sanitized server-side (`sanitizeEmailHtml`) and rendered client-side exclusively inside `<iframe sandbox="" srcDoc={...}>` (`SafeEmailHtmlFrame.tsx`).
+- External MCP server URLs are validated to require public `http:` / `https:` hosts (blocking loopback, private IP, and link-local metadata ranges).
+- MCP API tokens (`mtl_mcp_*`) are stored as SHA-256 hashes only; plaintext tokens are returned once at creation.
+- Password logins are rate-limited (`429` after 10 failures / 15 min per email+IP); Email OTP password resets are non-enumerating and trigger security alerts.
+- Inbound email webhook (`POST /api/email/inbound`) uses constant-time comparison against `x-meetle-inbound-secret` and returns `503` when `EMAIL_INBOUND_SECRET` is unset.
+- CSV exports (bookings, leads, audit logs) neutralize formula-injection prefixes (`=`, `+`, `-`, `@`).

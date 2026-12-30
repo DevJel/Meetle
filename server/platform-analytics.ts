@@ -1,18 +1,22 @@
 import type {
   EnvLike,
+  PlatformBindingStatus,
+  PlatformConfig,
   PlatformGraphEdge,
   PlatformGraphNode,
   PlatformId,
   PlatformOverview,
   PlatformServiceStatus,
   PlatformTimeBucket,
+  PublicPlatformSettings,
   Role,
 } from '../src/types/meetle.ts';
 import { PLATFORM_LIST } from '../src/lib/platforms.ts';
 import { ALL_ROLES, ROLE_META } from '../src/lib/rbac.ts';
+import { hashPassword } from './auth-core.ts';
 import type { EnterpriseStore } from './enterprise-store.ts';
 import { getSmtpStatus } from './mailer.ts';
-import { getConfiguredProviders } from './meetle-core.ts';
+import { getConfiguredProviders, isValidEmail, sanitizeString } from './meetle-core.ts';
 
 export function buildPlatformOverview(
   store: EnterpriseStore,
@@ -387,4 +391,291 @@ export function buildPlatformOverview(
     timeSeries,
     recentActivity,
   };
+}
+
+function hasEnvValue(env: EnvLike, key: string): boolean {
+  const val = env[key];
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+export function getPublicPlatformSettings(config: PlatformConfig): PublicPlatformSettings {
+  return {
+    platformName: config.platformName,
+    supportEmail: config.supportEmail,
+    maintenanceMode: config.maintenanceMode,
+    maintenanceMessage: config.maintenanceMessage,
+    allowPublicSignup: config.allowPublicSignup,
+    features: { ...config.features },
+  };
+}
+
+export function buildPlatformBindings(
+  env: EnvLike,
+  config: PlatformConfig,
+  origin: string,
+): PlatformBindingStatus[] {
+  const smtp = getSmtpStatus(env);
+  const baseOrigin = (config.appBaseUrl || origin).replace(/\/$/, '');
+
+  const makeVideo = (
+    id: 'ms_teams' | 'zoom' | 'google_meet' | 'webex',
+    name: string,
+    description: string,
+    keys: string[],
+    callbackPath: string,
+  ): PlatformBindingStatus => {
+    const envKeys = keys.map((key) => ({ key, present: hasEnvValue(env, key) }));
+    const configured = envKeys.every((k) => k.present);
+    const enabled = config.enabledBindings[id];
+    return {
+      id,
+      name,
+      category: 'video',
+      description,
+      configured,
+      enabled,
+      toggleKey: id,
+      status: !enabled ? 'disabled' : configured ? 'live' : 'preview',
+      envKeys,
+      callbackUrl: `${baseOrigin}${callbackPath}`,
+      detail: !enabled
+        ? 'Disabled by platform policy.'
+        : configured
+          ? 'Live API credentials detected in server environment.'
+          : 'Using instant meeting link provisioning until API keys are bound.',
+    };
+  };
+
+  const webhookKeys = ['EMAIL_WEBHOOK_URL', 'EMAIL_WEBHOOK_TOKEN'].map((key) => ({
+    key,
+    present: hasEnvValue(env, key),
+  }));
+  const webhookConfigured = hasEnvValue(env, 'EMAIL_WEBHOOK_URL');
+
+  const smtpKeys = [
+    'AWS_REGION',
+    'AWS_SES_SMTP_HOST',
+    'AWS_SES_SMTP_PORT',
+    'AWS_SES_SMTP_USER',
+    'AWS_SES_SMTP_PASS',
+    'AWS_SES_FROM_EMAIL',
+  ].map((key) => ({ key, present: hasEnvValue(env, key) }));
+
+  const sessionKeys = ['SESSION_SECRET'].map((key) => ({
+    key,
+    present: typeof env[key] === 'string' && String(env[key]).trim().length >= 16,
+  }));
+
+  const adminSeedKeys = ['PLATFORM_ADMIN_EMAIL', 'PLATFORM_ADMIN_PASSWORD'].map((key) => ({
+    key,
+    present: hasEnvValue(env, key),
+  }));
+  const adminSeedConfigured = adminSeedKeys.every((k) => k.present);
+
+  return [
+    makeVideo(
+      'ms_teams',
+      'Microsoft Teams (Graph API)',
+      'Automatically creates live Microsoft Teams meetings via Microsoft Graph.',
+      ['MS_TENANT_ID', 'MS_CLIENT_ID', 'MS_CLIENT_SECRET', 'MS_ORGANIZER_USER_ID'],
+      '/api/meetings/generate',
+    ),
+    makeVideo(
+      'zoom',
+      'Zoom Server-to-Server OAuth',
+      'Creates live Zoom meetings with passcodes using Server-to-Server OAuth.',
+      ['ZOOM_ACCOUNT_ID', 'ZOOM_CLIENT_ID', 'ZOOM_CLIENT_SECRET'],
+      '/api/meetings/generate',
+    ),
+    makeVideo(
+      'google_meet',
+      'Google Meet & Calendar API',
+      'Provisions Google Calendar events with auto-attached Meet conference links.',
+      ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'],
+      '/api/meetings/generate',
+    ),
+    makeVideo(
+      'webex',
+      'Cisco Webex Meetings API',
+      'Provisions live Cisco Webex meeting rooms through your bot token.',
+      ['WEBEX_BOT_TOKEN'],
+      '/api/meetings/generate',
+    ),
+    {
+      id: 'aws_ses_smtp',
+      name: 'AWS SES SMTP Relay',
+      category: 'email',
+      description: 'Delivers Email OTPs, booking confirmations, ICS invites, and security alerts.',
+      configured: smtp.configured,
+      enabled: config.enabledBindings.aws_ses_smtp,
+      toggleKey: 'aws_ses_smtp',
+      status: !config.enabledBindings.aws_ses_smtp
+        ? 'disabled'
+        : smtp.configured
+          ? 'live'
+          : 'preview',
+      envKeys: smtpKeys,
+      detail: !config.enabledBindings.aws_ses_smtp
+        ? 'Disabled by platform policy.'
+        : smtp.configured
+          ? `Connected to ${smtp.host}:${smtp.port} (${smtp.region}).`
+          : 'Operating in safe preview outbox mode until SMTP credentials are bound.',
+    },
+    {
+      id: 'email_webhook',
+      name: 'Edge Email Webhook',
+      category: 'email',
+      description: 'HTTPS relay used on serverless edge runtimes where raw TCP SMTP is unavailable.',
+      configured: webhookConfigured,
+      enabled: config.enabledBindings.email_webhook,
+      toggleKey: 'email_webhook',
+      status: !config.enabledBindings.email_webhook
+        ? 'disabled'
+        : webhookConfigured
+          ? 'live'
+          : 'missing',
+      envKeys: webhookKeys,
+      detail: webhookConfigured
+        ? 'Webhook relay endpoint configured for edge delivery.'
+        : 'Optional — required only for live email delivery on Cloudflare Workers.',
+    },
+    {
+      id: 'session_signing',
+      name: 'Session Signing Key (HMAC)',
+      category: 'security',
+      description: 'Signs stateless JWT bearer sessions for both standard users and Super Admins.',
+      configured: sessionKeys[0].present,
+      enabled: true,
+      status: sessionKeys[0].present ? 'live' : 'preview',
+      envKeys: sessionKeys,
+      detail: sessionKeys[0].present
+        ? 'Persistent 16+ character signing secret configured in environment.'
+        : 'Using an ephemeral per-process key; set SESSION_SECRET in production.',
+    },
+    {
+      id: 'platform_admin_seed',
+      name: 'Platform Admin Credentials Binding',
+      category: 'security',
+      description: 'Seeds a dedicated Super Admin account routed directly to Control Plane after sign-in.',
+      configured: adminSeedConfigured,
+      enabled: true,
+      status: adminSeedConfigured ? 'live' : 'missing',
+      envKeys: adminSeedKeys,
+      detail: adminSeedConfigured
+        ? 'Dedicated platform admin credentials are bound via environment variables.'
+        : 'Optional — set PLATFORM_ADMIN_EMAIL and PLATFORM_ADMIN_PASSWORD, or promote a user.',
+    },
+  ];
+}
+
+export function sanitizePlatformConfigPatch(body: Record<string, unknown>) {
+  const patch: Parameters<EnterpriseStore['updatePlatformConfig']>[0] = {};
+
+  if (typeof body.platformName === 'string' && body.platformName.trim()) {
+    patch.platformName = sanitizeString(body.platformName, 80);
+  }
+  if (typeof body.supportEmail === 'string' && isValidEmail(body.supportEmail.trim().toLowerCase())) {
+    patch.supportEmail = body.supportEmail.trim().toLowerCase();
+  }
+  if (typeof body.appBaseUrl === 'string') {
+    const clean = body.appBaseUrl.trim();
+    if (!clean) {
+      patch.appBaseUrl = '';
+    } else if (/^https?:\/\/[^\s]+$/i.test(clean)) {
+      patch.appBaseUrl = clean.replace(/\/$/, '').slice(0, 240);
+    }
+  }
+  if (typeof body.maintenanceMode === 'boolean') patch.maintenanceMode = body.maintenanceMode;
+  if (typeof body.maintenanceMessage === 'string') {
+    patch.maintenanceMessage = sanitizeString(body.maintenanceMessage, 320);
+  }
+  if (typeof body.allowPublicSignup === 'boolean') patch.allowPublicSignup = body.allowPublicSignup;
+  if (typeof body.requireMfaGlobal === 'boolean') patch.requireMfaGlobal = body.requireMfaGlobal;
+  if (typeof body.enforceStrongPasswords === 'boolean') patch.enforceStrongPasswords = body.enforceStrongPasswords;
+
+  if (typeof body.sessionTtlHours === 'number' && Number.isFinite(body.sessionTtlHours)) {
+    patch.sessionTtlHours = Math.max(1, Math.min(168, Math.round(body.sessionTtlHours)));
+  }
+  if (typeof body.otpExpiryMinutes === 'number' && Number.isFinite(body.otpExpiryMinutes)) {
+    patch.otpExpiryMinutes = Math.max(2, Math.min(30, Math.round(body.otpExpiryMinutes)));
+  }
+  if (body.defaultPlan === 'starter' || body.defaultPlan === 'business' || body.defaultPlan === 'enterprise') {
+    patch.defaultPlan = body.defaultPlan;
+  }
+  if (typeof body.defaultTimezone === 'string' && body.defaultTimezone.trim()) {
+    patch.defaultTimezone = sanitizeString(body.defaultTimezone, 80);
+  }
+  if (typeof body.livePollingSeconds === 'number' && Number.isFinite(body.livePollingSeconds)) {
+    patch.livePollingSeconds = Math.max(4, Math.min(60, Math.round(body.livePollingSeconds)));
+  }
+  if (typeof body.auditRetentionDays === 'number' && Number.isFinite(body.auditRetentionDays)) {
+    patch.auditRetentionDays = Math.max(7, Math.min(365, Math.round(body.auditRetentionDays)));
+  }
+
+  if (body.features && typeof body.features === 'object') {
+    const f = body.features as Record<string, unknown>;
+    const features: Partial<PlatformConfig['features']> = {};
+    if (typeof f.customEmbeds === 'boolean') features.customEmbeds = f.customEmbeds;
+    if (typeof f.guestInvites === 'boolean') features.guestInvites = f.guestInvites;
+    if (typeof f.calendarIcs === 'boolean') features.calendarIcs = f.calendarIcs;
+    if (typeof f.autoLinkProvisioning === 'boolean') features.autoLinkProvisioning = f.autoLinkProvisioning;
+    if (Object.keys(features).length > 0) patch.features = features;
+  }
+
+  if (body.enabledBindings && typeof body.enabledBindings === 'object') {
+    const b = body.enabledBindings as Record<string, unknown>;
+    const enabledBindings: Partial<PlatformConfig['enabledBindings']> = {};
+    if (typeof b.ms_teams === 'boolean') enabledBindings.ms_teams = b.ms_teams;
+    if (typeof b.zoom === 'boolean') enabledBindings.zoom = b.zoom;
+    if (typeof b.google_meet === 'boolean') enabledBindings.google_meet = b.google_meet;
+    if (typeof b.webex === 'boolean') enabledBindings.webex = b.webex;
+    if (typeof b.aws_ses_smtp === 'boolean') enabledBindings.aws_ses_smtp = b.aws_ses_smtp;
+    if (typeof b.email_webhook === 'boolean') enabledBindings.email_webhook = b.email_webhook;
+    if (Object.keys(enabledBindings).length > 0) patch.enabledBindings = enabledBindings;
+  }
+
+  return patch;
+}
+
+export async function ensureEnvPlatformAdmin(store: EnterpriseStore, env: EnvLike): Promise<void> {
+  const rawEmail = typeof env.PLATFORM_ADMIN_EMAIL === 'string' ? env.PLATFORM_ADMIN_EMAIL.trim().toLowerCase() : '';
+  const rawPassword = typeof env.PLATFORM_ADMIN_PASSWORD === 'string' ? env.PLATFORM_ADMIN_PASSWORD : '';
+  const rawName = typeof env.PLATFORM_ADMIN_NAME === 'string' && env.PLATFORM_ADMIN_NAME.trim()
+    ? sanitizeString(env.PLATFORM_ADMIN_NAME, 120)
+    : 'Platform Administrator';
+
+  if (!isValidEmail(rawEmail) || rawPassword.length < 8) return;
+
+  const existing = store.getUserByEmail(rawEmail);
+  const defaultTenant = store.getDefaultTenant();
+  if (existing) {
+    const existingMembership = store.getMembership(existing.id, defaultTenant.id);
+    if (!existingMembership) {
+      store.addMembership(existing.id, defaultTenant.id, 'super_admin');
+    } else if (existingMembership.role !== 'super_admin') {
+      store.updateMembershipRole(existingMembership.id, defaultTenant.id, 'super_admin');
+    }
+    return;
+  }
+
+  const passwordHash = await hashPassword(rawPassword);
+  const created = store.createUser({
+    name: rawName,
+    email: rawEmail,
+    passwordHash,
+    emailVerified: true,
+    mfaEnabled: false,
+  });
+  store.updateUser(created.id, { title: 'Platform Administrator' });
+  store.addMembership(created.id, defaultTenant.id, 'super_admin');
+  store.recordAudit({
+    tenantId: defaultTenant.id,
+    actorUserId: created.id,
+    actorEmail: created.email,
+    actorRole: 'super_admin',
+    action: 'platform.admin_seeded',
+    targetType: 'user',
+    targetId: created.id,
+    summary: `Seeded dedicated Platform Admin account from environment binding (${created.email})`,
+  });
 }

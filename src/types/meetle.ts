@@ -270,6 +270,22 @@ export interface AuthSessionResponse {
   activeTenant: Tenant;
   activeRole: Role;
   memberships: MembershipWithTenant[];
+  isPlatformAdmin?: boolean;
+  defaultRoute?: '/platform-admin' | '/dashboard';
+}
+
+export interface PublicPlatformSettings {
+  platformName: string;
+  supportEmail: string;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  allowPublicSignup: boolean;
+  features: {
+    customEmbeds: boolean;
+    guestInvites: boolean;
+    calendarIcs: boolean;
+    autoLinkProvisioning: boolean;
+  };
 }
 
 export interface BootstrapResponse {
@@ -282,6 +298,7 @@ export interface BootstrapResponse {
   setupRequired?: boolean;
   smtpStatus?: SmtpStatus;
   unreadNotifications?: number;
+  platformSettings?: PublicPlatformSettings;
 }
 
 export interface GeneratedMeeting {
@@ -298,6 +315,9 @@ export interface EnvLike {
   NODE_ENV?: string;
   SESSION_SECRET?: string;
   ALLOW_DEV_OTP_PREVIEW?: string;
+  PLATFORM_ADMIN_EMAIL?: string;
+  PLATFORM_ADMIN_PASSWORD?: string;
+  PLATFORM_ADMIN_NAME?: string;
   AWS_REGION?: string;
   AWS_SES_SMTP_HOST?: string;
   AWS_SES_SMTP_PORT?: string;
@@ -307,6 +327,8 @@ export interface EnvLike {
   AWS_SES_FROM_NAME?: string;
   AWS_SES_REPLY_TO?: string;
   AWS_SES_CONFIGURATION_SET?: string;
+  EMAIL_WEBHOOK_URL?: string;
+  EMAIL_WEBHOOK_TOKEN?: string;
   MS_TENANT_ID?: string;
   MS_CLIENT_ID?: string;
   MS_CLIENT_SECRET?: string;
@@ -459,3 +481,431 @@ export interface PlatformOverview {
   timeSeries: PlatformTimeBucket[];
   recentActivity: PlatformActivityEntry[];
 }
+
+export interface PlatformConfig {
+  platformName: string;
+  supportEmail: string;
+  appBaseUrl: string;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  allowPublicSignup: boolean;
+  requireMfaGlobal: boolean;
+  enforceStrongPasswords: boolean;
+  sessionTtlHours: number;
+  otpExpiryMinutes: number;
+  defaultPlan: Tenant['plan'];
+  defaultTimezone: string;
+  livePollingSeconds: number;
+  auditRetentionDays: number;
+  features: {
+    customEmbeds: boolean;
+    guestInvites: boolean;
+    calendarIcs: boolean;
+    autoLinkProvisioning: boolean;
+  };
+  enabledBindings: {
+    ms_teams: boolean;
+    zoom: boolean;
+    google_meet: boolean;
+    webex: boolean;
+    aws_ses_smtp: boolean;
+    email_webhook: boolean;
+  };
+  updatedAt: string;
+}
+
+export interface PlatformBindingStatus {
+  id: 'ms_teams' | 'zoom' | 'google_meet' | 'webex' | 'aws_ses_smtp' | 'email_webhook' | 'session_signing' | 'platform_admin_seed';
+  name: string;
+  category: 'video' | 'email' | 'security';
+  description: string;
+  configured: boolean;
+  enabled: boolean;
+  toggleKey?: keyof PlatformConfig['enabledBindings'];
+  status: 'live' | 'preview' | 'missing' | 'disabled';
+  envKeys: Array<{ key: string; present: boolean }>;
+  callbackUrl?: string;
+  detail: string;
+}
+
+export interface PlatformConfigResponse {
+  config: PlatformConfig;
+  bindings: PlatformBindingStatus[];
+}
+
+export interface PlatformBindingTestResult {
+  bindingId: string;
+  ok: boolean;
+  status: 'live' | 'preview' | 'missing' | 'disabled' | 'failed';
+  latencyMs: number;
+  message: string;
+}
+
+export type ProjectPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export interface ProjectChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface ProjectComment {
+  id: string;
+  authorId?: string;
+  authorName: string;
+  authorEmail: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ProjectColumn {
+  id: string;
+  title: string;
+  order: number;
+  wipLimit?: number;
+  color?: string;
+}
+
+export interface ProjectBoard {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string;
+  accentColor?: string;
+  columns: ProjectColumn[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectCard {
+  id: string;
+  tenantId: string;
+  boardId: string;
+  columnId: string;
+  order: number;
+  title: string;
+  description: string;
+  priority: ProjectPriority;
+  color?: string;
+  labels: string[];
+  labelColors?: Record<string, string>;
+  assigneeId?: string;
+  assigneeName?: string;
+  dueDate?: string; // YYYY-MM-DD
+  checklist: ProjectChecklistItem[];
+  comments: ProjectComment[];
+  linkedBookingId?: string;
+  linkedLeadId?: string;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectsSnapshot {
+  boards: ProjectBoard[];
+  cards: ProjectCard[];
+  members: Array<{ id: string; name: string; email: string; initials: string; role: Role }>;
+}
+
+export type LeadStage = 'new' | 'contacted' | 'qualified' | 'proposal' | 'won' | 'lost';
+
+export type LeadSource =
+  | 'booking'
+  | 'website'
+  | 'referral'
+  | 'outbound'
+  | 'social'
+  | 'event'
+  | 'other';
+
+export interface LeadActivity {
+  id: string;
+  type: 'note' | 'call' | 'email' | 'meeting' | 'stage_change';
+  text: string;
+  authorName: string;
+  createdAt: string;
+}
+
+export interface Lead {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string;
+  phone?: string;
+  company: string;
+  title?: string;
+  stage: LeadStage;
+  source: LeadSource;
+  value: number;
+  currency: string;
+  score: number; // 0-100
+  color?: string;
+  ownerId?: string;
+  ownerName?: string;
+  tags: string[];
+  nextFollowUp?: string; // YYYY-MM-DD
+  linkedBookingId?: string;
+  notes: string;
+  activities: LeadActivity[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LeadsSnapshot {
+  leads: Lead[];
+  members: Array<{ id: string; name: string; email: string; initials: string; role: Role }>;
+  stageColors: Record<LeadStage, string>;
+}
+
+export type McpToolId =
+  | 'get_workspace_summary'
+  | 'list_bookings'
+  | 'get_availability'
+  | 'list_projects'
+  | 'create_project_card'
+  | 'list_leads'
+  | 'create_lead';
+
+export interface McpToolConfig {
+  id: McpToolId;
+  name: string;
+  description: string;
+  category: 'workspace' | 'scheduling' | 'projects' | 'leads';
+  enabled: boolean;
+  readOnly: boolean;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpApiToken {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: Array<'read' | 'write'>;
+  createdByEmail: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+}
+
+export interface McpExternalServer {
+  id: string;
+  name: string;
+  url: string;
+  transport: 'http' | 'sse';
+  description?: string;
+  enabled: boolean;
+  status: 'connected' | 'untested' | 'error';
+  lastCheckedAt?: string;
+  createdAt: string;
+}
+
+export interface McpLogEntry {
+  id: string;
+  direction: 'inbound' | 'assistant' | 'test';
+  method: string;
+  toolName?: string;
+  status: 'ok' | 'error';
+  latencyMs: number;
+  summary: string;
+  createdAt: string;
+}
+
+export interface McpServerConfig {
+  enabled: boolean;
+  endpointPath: string;
+  allowWrites: boolean;
+  rateLimitPerMin: number;
+  tools: McpToolConfig[];
+}
+
+export interface McpConfigSnapshot {
+  config: McpServerConfig;
+  tokens: McpApiToken[];
+  externalServers: McpExternalServer[];
+  logs: McpLogEntry[];
+}
+
+export interface AiStatusResponse {
+  configured: boolean;
+  model: string;
+  mcpEnabled: boolean;
+  enabledToolCount: number;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  toolsUsed?: string[];
+  createdAt: string;
+}
+
+export interface AiChatResponse {
+  reply: string;
+  model: string;
+  toolsUsed: string[];
+  latencyMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// Email Platform & Campaign Blasting (AWS SES SMTP)
+// ---------------------------------------------------------------------------
+export type EmailFolder = 'inbox' | 'sent' | 'outbox' | 'scheduled' | 'archived' | 'trash';
+
+export type EmailMessageStatus =
+  | 'received'
+  | 'sent'
+  | 'queued_preview'
+  | 'queued'
+  | 'scheduled'
+  | 'sending'
+  | 'failed'
+  | 'cancelled';
+
+export interface EmailMessage {
+  id: string;
+  tenantId: string;
+  threadId: string;
+  folder: EmailFolder;
+  direction: 'inbound' | 'outbound';
+  fromName: string;
+  fromEmail: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  replyTo?: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+  isHtml: boolean;
+  read: boolean;
+  starred: boolean;
+  status: EmailMessageStatus;
+  deliveryMode: 'aws_ses_smtp' | 'preview' | 'inbound';
+  errorMessage?: string;
+  scheduledAt?: string;
+  sentAt?: string;
+  campaignId?: string;
+  templateId?: string;
+  labels: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type EmailTemplateCategory =
+  | 'newsletter'
+  | 'announcement'
+  | 'outreach'
+  | 'follow_up'
+  | 'promotion'
+  | 'transactional'
+  | 'custom';
+
+export interface EmailTemplate {
+  id: string;
+  tenantId: string;
+  name: string;
+  category: EmailTemplateCategory;
+  subject: string;
+  preheader: string;
+  htmlBody: string;
+  textBody: string;
+  accentColor: string;
+  isSystem?: boolean;
+  updatedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CampaignStatus =
+  | 'draft'
+  | 'scheduled'
+  | 'sending'
+  | 'sent'
+  | 'partial'
+  | 'queued_preview'
+  | 'paused'
+  | 'failed';
+
+export type CampaignAudienceType = 'manual' | 'leads_all' | 'leads_stage' | 'bookings';
+
+export interface CampaignRecipient {
+  email: string;
+  name?: string;
+  company?: string;
+  status: 'pending' | 'sent' | 'queued_preview' | 'failed' | 'suppressed';
+  sentAt?: string;
+  errorMessage?: string;
+}
+
+export interface EmailCampaign {
+  id: string;
+  tenantId: string;
+  name: string;
+  subject: string;
+  preheader: string;
+  fromName: string;
+  replyTo: string;
+  templateId?: string;
+  htmlBody: string;
+  textBody: string;
+  audienceType: CampaignAudienceType;
+  audienceStage?: LeadStage;
+  recipients: CampaignRecipient[];
+  status: CampaignStatus;
+  scheduledAt?: string;
+  sentAt?: string;
+  batchSize: number;
+  delayMs: number;
+  includeUnsubscribe: boolean;
+  stats: {
+    total: number;
+    sent: number;
+    queuedPreview: number;
+    failed: number;
+    suppressed: number;
+  };
+  createdByEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailPlatformSettings {
+  fromName: string;
+  replyTo: string;
+  defaultSignatureHtml: string;
+  defaultSignatureText: string;
+  includeUnsubscribeFooter: boolean;
+  unsubscribeFooterText: string;
+  companyAddress: string;
+  defaultBatchSize: number;
+  batchDelayMs: number;
+  dailySendCap: number;
+  sesConfigurationSet: string;
+  inboundAddressHint: string;
+  trackPlainTextFallback: boolean;
+  suppressedEmails: string[];
+  updatedAt: string;
+}
+
+export interface EmailOverviewSnapshot {
+  messages: EmailMessage[];
+  templates: EmailTemplate[];
+  campaigns: EmailCampaign[];
+  settings: EmailPlatformSettings;
+  smtp: SmtpStatus;
+  counts: {
+    inbox: number;
+    inboxUnread: number;
+    sent: number;
+    outbox: number;
+    scheduled: number;
+    draftCampaigns: number;
+    activeTemplates: number;
+    sentToday: number;
+  };
+  inboundWebhookConfigured: boolean;
+  leadStages: Array<{ stage: LeadStage; count: number }>;
+  bookingContactCount: number;
+}
+

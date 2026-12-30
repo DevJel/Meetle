@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  BarChart3,
   Calendar,
   ChevronDown,
   ChevronUp,
@@ -17,35 +18,47 @@ import {
   Search,
   Share2,
   Trash2,
-  Users,
   Video,
 } from 'lucide-react';
 import { IcsFileIcon, MeetleEmptyCalendarSvg } from './MeetleIcons.tsx';
-import type { Booking, EventType, PlatformId, Settings } from '../types/meetle.ts';
+import type {
+  Booking,
+  EventType,
+  PlatformId,
+  PublicPlatformSettings,
+  Settings,
+} from '../types/meetle.ts';
 import { formatLongDate, formatTime12h, toDateKey } from '../lib/dates.ts';
 import { buildCalendarLinks, downloadBookingIcs } from '../lib/calendar.ts';
 import { getPlatformMeta, isHttpUrl, PLATFORM_LIST } from '../lib/platforms.ts';
 import { PlatformBadge, PlatformMonogram } from './PlatformBadge.tsx';
 import { Toggle } from './Toggle.tsx';
 
-type SectionTab = 'meetings' | 'events' | 'platforms';
+type SectionTab = 'meetings' | 'events' | 'platforms' | 'insights';
 type RangeFilter = 'upcoming' | 'today' | 'week' | 'past' | 'all';
 type ViewMode = 'cards' | 'table';
 
 const secondaryBtn =
-  'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold transition hover:border-[var(--accent)] active:scale-[.98]';
+  'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-[.98]';
 const primaryBtn =
-  'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition hover:opacity-90 active:scale-[.98]';
+  'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-90 active:scale-[.98]';
 
 function escapeCsvCell(value: string): string {
   const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+function formatTotalHours(minutes: number): string {
+  if (minutes <= 0) return '0h scheduled';
+  const hrs = minutes / 60;
+  return hrs < 1 ? `${minutes}m scheduled` : `${hrs % 1 === 0 ? hrs : hrs.toFixed(1)}h scheduled`;
+}
+
 export function DashboardView({
   bookings,
   eventTypes,
   settings,
+  features,
   canManageEvents = true,
   isRefreshing = false,
   onRefresh,
@@ -63,6 +76,7 @@ export function DashboardView({
   bookings: Booking[];
   eventTypes: EventType[];
   settings: Settings;
+  features?: PublicPlatformSettings['features'];
   canManageEvents?: boolean;
   isRefreshing?: boolean;
   onRefresh?: () => void;
@@ -77,6 +91,10 @@ export function DashboardView({
   onShareSchedule: (tab?: 'link' | 'email' | 'embed', event?: EventType | null) => void;
   onShareBooking: (booking: Booking, tab?: 'link' | 'email') => void;
 }) {
+  const allowGuestInvites = features?.guestInvites !== false;
+  const allowCustomEmbeds = features?.customEmbeds !== false;
+  const allowCalendarIcs = features?.calendarIcs !== false;
+
   const [section, setSection] = useState<SectionTab>('meetings');
   const [range, setRange] = useState<RangeFilter>('upcoming');
   const [viewMode, setViewMode] = useState<ViewMode>('cards');
@@ -87,6 +105,8 @@ export function DashboardView({
 
   const todayKey = toDateKey(new Date());
   const weekAheadKey = toDateKey(new Date(Date.now() + 7 * 86_400_000));
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meetle.app';
+  const publicBookingUrl = `${origin}/book?host=${encodeURIComponent(settings.profile.handle)}`;
 
   const upcomingBookings = useMemo(
     () =>
@@ -114,14 +134,77 @@ export function DashboardView({
     () => eventTypes.filter((ev) => ev.active).length,
     [eventTypes],
   );
+  const upcomingMinutes = useMemo(
+    () => upcomingBookings.reduce((sum, b) => sum + (b.duration || 0), 0),
+    [upcomingBookings],
+  );
+  const weekMinutes = useMemo(
+    () => weekBookings.reduce((sum, b) => sum + (b.duration || 0), 0),
+    [weekBookings],
+  );
 
   const nextMeeting = upcomingBookings[0] ?? null;
 
+  const platformBreakdown = useMemo(() => {
+    const counts = new Map<PlatformId, number>();
+    for (const b of bookings) {
+      counts.set(b.location, (counts.get(b.location) ?? 0) + 1);
+    }
+    return PLATFORM_LIST.map((p) => ({
+      meta: p,
+      count: counts.get(p.id) ?? 0,
+      connected: Boolean(settings.providers[p.id]?.connected),
+      eventCount: eventTypes.filter(
+        (ev) => ev.location === p.id || ev.allowedPlatforms?.includes(p.id),
+      ).length,
+    })).sort((a, b) => b.count - a.count || b.eventCount - a.eventCount);
+  }, [bookings, settings.providers, eventTypes]);
+
+  const topPlatform = platformBreakdown.find((item) => item.count > 0)?.meta.shortLabel;
+  const connectedProviderCount = platformBreakdown.filter((item) => item.connected).length;
+
+  const eventBreakdown = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of bookings) {
+      const key = b.eventTitle || 'Untitled meeting';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([title, count]) => ({ title, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [bookings]);
+
+  const totalMinutesAll = useMemo(
+    () => bookings.reduce((sum, b) => sum + (b.duration || 0), 0),
+    [bookings],
+  );
+  const avgDuration = bookings.length > 0 ? Math.round(totalMinutesAll / bookings.length) : 0;
+  const uniqueGuestCount = useMemo(
+    () => new Set(bookings.map((b) => (b.email || '').trim().toLowerCase()).filter(Boolean)).size,
+    [bookings],
+  );
+
   const stats = [
-    { label: 'Upcoming', value: upcomingBookings.length, hint: `${bookings.length} total` },
-    { label: 'Today', value: todayBookings.length, hint: todayKey },
-    { label: 'Next 7 days', value: weekBookings.length, hint: 'Scheduled' },
-    { label: 'Active events', value: activeEventCount, hint: `of ${eventTypes.length}` },
+    {
+      label: 'Upcoming',
+      value: upcomingBookings.length,
+      detail: formatTotalHours(upcomingMinutes),
+    },
+    {
+      label: 'Today',
+      value: todayBookings.length,
+      detail: formatLongDate(todayKey),
+    },
+    {
+      label: 'Next 7 days',
+      value: weekBookings.length,
+      detail: formatTotalHours(weekMinutes),
+    },
+    {
+      label: 'Active event types',
+      value: activeEventCount,
+      detail: topPlatform ? `Top: ${topPlatform}` : `of ${eventTypes.length} configured`,
+    },
   ];
 
   const filtered = useMemo(() => {
@@ -152,24 +235,16 @@ export function DashboardView({
         .toLowerCase()
         .includes(q);
     });
-  }, [range, upcomingBookings, todayBookings, weekBookings, pastBookings, bookings, platformFilter, query]);
-
-  const platformBreakdown = useMemo(() => {
-    const counts = new Map<PlatformId, number>();
-    for (const b of bookings) {
-      counts.set(b.location, (counts.get(b.location) ?? 0) + 1);
-    }
-    return PLATFORM_LIST.map((p) => ({
-      meta: p,
-      count: counts.get(p.id) ?? 0,
-      connected: Boolean(settings.providers[p.id]?.connected),
-      eventCount: eventTypes.filter(
-        (ev) => ev.location === p.id || ev.allowedPlatforms?.includes(p.id),
-      ).length,
-    })).sort((a, b) => b.count - a.count || b.eventCount - a.eventCount);
-  }, [bookings, settings.providers, eventTypes]);
-
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meetle.app';
+  }, [
+    range,
+    upcomingBookings,
+    todayBookings,
+    weekBookings,
+    pastBookings,
+    bookings,
+    platformFilter,
+    query,
+  ]);
 
   function exportBookingsCsv() {
     const header = [
@@ -218,11 +293,16 @@ export function DashboardView({
       {/* Header row */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-[clamp(1.6rem,3vw,2.15rem)] font-extrabold tracking-tight">
+          <h1
+            className="text-[clamp(1.65rem,2.8vw,2.1rem)] font-bold tracking-tight"
+            style={{ textWrap: 'balance' }}
+          >
             Dashboard
           </h1>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            Manage meetings, event types, and guest scheduling links from one place.
+            {settings.profile.name} · {connectedProviderCount} provider
+            {connectedProviderCount === 1 ? '' : 's'} active · {settings.minNotice}h min notice ·{' '}
+            {settings.buffer}m buffer · max {settings.maxPerDay}/day
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -237,68 +317,91 @@ export function DashboardView({
               <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} /> Refresh
             </button>
           )}
+          {allowGuestInvites && (
+            <button
+              type="button"
+              className={secondaryBtn}
+              onClick={() => onShareSchedule('email')}
+            >
+              <Mail size={13} /> Invite
+            </button>
+          )}
+          {allowCustomEmbeds && (
+            <button
+              type="button"
+              className={secondaryBtn}
+              onClick={() => onShareSchedule('embed')}
+            >
+              <Code2 size={13} /> Embed
+            </button>
+          )}
           {canManageEvents && (
             <button type="button" className={primaryBtn} onClick={onNewEvent}>
               <Plus size={14} /> New event
             </button>
           )}
-          <button
-            type="button"
-            className={secondaryBtn}
-            onClick={() => onShareSchedule('email')}
-          >
-            <Mail size={13} /> Invite
-          </button>
-          <button
-            type="button"
-            className={secondaryBtn}
-            onClick={() => onShareSchedule('link')}
-          >
-            <Share2 size={13} /> Share link
-          </button>
-          <button
-            type="button"
-            className={secondaryBtn}
-            onClick={() => onShareSchedule('embed')}
-          >
-            <Code2 size={13} /> Embed
-          </button>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {stats.map((item) => (
+      {/* Unified hairline KPI summary strip (single elevation) */}
+      <div className="grid grid-cols-2 divide-y divide-[var(--line)] overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--surface)] sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+        {stats.map((item, index) => (
           <div
             key={item.label}
-            className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 sm:p-5"
+            className={`px-5 py-4 ${
+              index % 2 === 1 ? 'border-l border-[var(--line)] lg:border-l-0' : ''
+            } ${index >= 2 ? 'border-t border-[var(--line)] lg:border-t-0' : ''}`}
           >
-            <p className="text-xs font-semibold text-[var(--muted)]">{item.label}</p>
-            <p className="mt-1.5 text-3xl font-extrabold tracking-tight tabular-nums sm:text-4xl">
-              {item.value}
-            </p>
-            <p className="mt-1 text-[11px] font-medium text-[var(--muted)] tabular-nums">
-              {item.hint}
-            </p>
+            <p className="text-xs font-medium text-[var(--muted)]">{item.label}</p>
+            <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">{item.value}</p>
+            <p className="mt-1 truncate text-xs text-[var(--muted)] tabular-nums">{item.detail}</p>
           </div>
         ))}
       </div>
 
+      {/* Compact Quick Booking Link Bar */}
+      <div className="flex flex-col gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-[var(--muted)]">Your public booking link</p>
+          <p className="mt-0.5 truncate font-mono text-xs font-medium text-[var(--ink)] sm:text-sm">
+            {publicBookingUrl}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={secondaryBtn}
+            onClick={() => onCopy(publicBookingUrl, 'Booking link copied')}
+          >
+            <Copy size={13} /> Copy link
+          </button>
+          <button type="button" className={secondaryBtn} onClick={() => onShareSchedule('link')}>
+            <Share2 size={13} /> Share options
+          </button>
+          <button type="button" className={secondaryBtn} onClick={onGoBook}>
+            Open page <ExternalLink size={12} />
+          </button>
+        </div>
+      </div>
+
       {/* Next Meeting Callout */}
       {nextMeeting && (
-        <div className="flex flex-col gap-4 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/55 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="flex flex-col gap-4 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/50 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
-              Next up · {formatLongDate(nextMeeting.date)}
+            <p className="text-xs font-semibold text-[var(--accent)]">
+              Next meeting · {formatLongDate(nextMeeting.date)}
             </p>
-            <h2 className="mt-1 truncate text-base font-extrabold sm:text-lg">
+            <h2 className="mt-1 truncate text-base font-bold sm:text-lg">
               {nextMeeting.eventTitle}{' '}
-              <span className="font-medium text-[var(--muted)]">with {nextMeeting.name}</span>
+              <span className="font-normal text-[var(--muted)]">with {nextMeeting.name}</span>
             </h2>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-[var(--muted)]">
-              <span className="inline-flex items-center gap-1 tabular-nums">
-                <Clock size={12} /> {formatTime12h(nextMeeting.time)} · {nextMeeting.duration} min
-              </span>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--muted)] tabular-nums">
+              <span>{formatTime12h(nextMeeting.time)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{nextMeeting.duration} min</span>
+              <span aria-hidden="true">·</span>
+              <span>{nextMeeting.timezone}</span>
+              <span aria-hidden="true">·</span>
               <PlatformBadge platform={nextMeeting.location} compact />
             </div>
           </div>
@@ -320,19 +423,20 @@ export function DashboardView({
                 onCopy(nextMeeting.meetingLink || nextMeeting.zoomLink || '', 'Meeting link copied')
               }
             >
-              <Copy size={13} /> Copy link
+              <Copy size={13} /> Copy join link
             </button>
           </div>
         </div>
       )}
 
-      {/* Section tabs (single-line scrollable, zero overlap) */}
+      {/* Section tabs */}
       <div className="flex items-center justify-between gap-3 border-b border-[var(--line)]">
         <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Dashboard sections">
           {([
             ['meetings', `Meetings (${upcomingBookings.length})`, Calendar],
-            ['events', `Event Types (${eventTypes.length})`, LayoutGrid],
-            ['platforms', 'Platforms', Video],
+            ['events', `Event types (${eventTypes.length})`, LayoutGrid],
+            ['platforms', `Platforms (${connectedProviderCount})`, Video],
+            ['insights', 'Insights', BarChart3],
           ] as const).map(([key, label, Icon]) => (
             <button
               key={key}
@@ -340,7 +444,7 @@ export function DashboardView({
               role="tab"
               aria-selected={section === key}
               onClick={() => setSection(key)}
-              className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-3 text-xs font-bold transition sm:px-4 sm:text-sm ${
+              className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-3 text-xs font-semibold transition-colors sm:px-4 sm:text-sm ${
                 section === key
                   ? 'border-[var(--accent)] text-[var(--ink)]'
                   : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
@@ -357,7 +461,7 @@ export function DashboardView({
             type="button"
             onClick={exportBookingsCsv}
             disabled={filtered.length === 0}
-            className="mb-1.5 hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold transition hover:border-[var(--accent)] disabled:opacity-40 sm:inline-flex"
+            className="mb-1.5 hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold transition-colors hover:border-[var(--accent)] disabled:opacity-40 sm:inline-flex"
           >
             <Download size={13} /> Export CSV
           </button>
@@ -367,7 +471,6 @@ export function DashboardView({
       {/* TAB 1: MEETINGS */}
       {section === 'meetings' && (
         <div className="min-w-0 space-y-4">
-          {/* Controls bar */}
           <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
             <div className="relative min-w-0 flex-1">
               <Search
@@ -377,13 +480,13 @@ export function DashboardView({
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search guest, email, event, or platform..."
-                className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] py-2.5 pl-10 pr-4 text-sm outline-none focus:border-[var(--accent)]"
+                placeholder="Search guest, email, event, company, or platform..."
+                className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface)] py-2 pl-10 pr-4 text-sm outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]"
               />
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex max-w-full gap-0.5 overflow-x-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
+              <div className="flex max-w-full gap-0.5 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-1">
                 {([
                   ['upcoming', 'Upcoming'],
                   ['today', 'Today'],
@@ -395,7 +498,7 @@ export function DashboardView({
                     key={key}
                     type="button"
                     onClick={() => setRange(key)}
-                    className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                    className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                       range === key
                         ? 'bg-[var(--ink)] text-[var(--bg)]'
                         : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -410,7 +513,7 @@ export function DashboardView({
                 aria-label="Filter by platform"
                 value={platformFilter}
                 onChange={(e) => setPlatformFilter(e.target.value as 'all' | PlatformId)}
-                className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold outline-none focus:border-[var(--accent)]"
+                className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold outline-none focus:border-[var(--accent)]"
               >
                 <option value="all">All platforms</option>
                 {PLATFORM_LIST.map((p) => (
@@ -420,12 +523,12 @@ export function DashboardView({
                 ))}
               </select>
 
-              <div className="hidden items-center gap-0.5 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1 md:flex">
+              <div className="hidden items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-1 md:flex">
                 <button
                   type="button"
                   aria-label="Card view"
                   onClick={() => setViewMode('cards')}
-                  className={`rounded-lg p-1.5 transition ${
+                  className={`rounded-md p-1.5 transition-colors ${
                     viewMode === 'cards'
                       ? 'bg-[var(--ink)] text-[var(--bg)]'
                       : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -437,7 +540,7 @@ export function DashboardView({
                   type="button"
                   aria-label="Table view"
                   onClick={() => setViewMode('table')}
-                  className={`rounded-lg p-1.5 transition ${
+                  className={`rounded-md p-1.5 transition-colors ${
                     viewMode === 'table'
                       ? 'bg-[var(--ink)] text-[var(--bg)]'
                       : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -449,23 +552,30 @@ export function DashboardView({
             </div>
           </div>
 
-          {/* Mobile CSV export button */}
-          {filtered.length > 0 && (
-            <div className="flex justify-end sm:hidden">
-              <button type="button" onClick={exportBookingsCsv} className={secondaryBtn}>
-                <Download size={13} /> Export CSV
+          <div className="flex items-center justify-between gap-2 text-xs text-[var(--muted)]">
+            <span className="tabular-nums">
+              Showing {filtered.length} meeting{filtered.length === 1 ? '' : 's'}
+              {platformFilter !== 'all' ? ` on ${getPlatformMeta(platformFilter).label}` : ''}
+              {query.trim() ? ` matching "${query.trim()}"` : ''}
+            </span>
+            {filtered.length > 0 && (
+              <button
+                type="button"
+                onClick={exportBookingsCsv}
+                className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline sm:hidden"
+              >
+                <Download size={12} /> Export CSV
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           {filtered.length === 0 ? (
-            <div className="flex flex-col items-center rounded-2xl border border-dashed border-[var(--line)] bg-[var(--surface)] p-8 text-center sm:p-12">
-              <MeetleEmptyCalendarSvg size={76} />
-              <h3 className="mt-3 text-base font-extrabold sm:text-lg">
-                No meetings match your filter
-              </h3>
+            <div className="flex flex-col items-center rounded-xl border border-dashed border-[var(--line)] bg-[var(--surface)] p-8 text-center sm:p-12">
+              <MeetleEmptyCalendarSvg size={72} />
+              <h3 className="mt-3 text-base font-bold">No meetings match your filter</h3>
               <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--muted)]">
-                Try switching the date range, clearing the search query, or creating a new booking.
+                Switch the time range, clear your search query, or share your booking link to fill
+                your calendar.
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                 {(query || platformFilter !== 'all' || range !== 'upcoming') && (
@@ -487,11 +597,11 @@ export function DashboardView({
               </div>
             </div>
           ) : viewMode === 'table' ? (
-            <div className="hidden overflow-x-auto rounded-2xl border border-[var(--line)] bg-[var(--surface)] md:block">
-              <table className="w-full min-w-[760px] text-left text-xs">
+            <div className="hidden overflow-x-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] md:block">
+              <table className="w-full min-w-[780px] text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[var(--line)] bg-[var(--surface2)]/60 text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                    <th className="px-4 py-3">Date &amp; Time</th>
+                  <tr className="border-b border-[var(--line)] bg-[var(--surface2)]/60 text-xs font-semibold text-[var(--muted)]">
+                    <th className="px-4 py-3">Date &amp; time</th>
                     <th className="px-4 py-3">Meeting</th>
                     <th className="px-4 py-3">Guest</th>
                     <th className="px-4 py-3">Platform</th>
@@ -503,24 +613,23 @@ export function DashboardView({
                     const joinLink = booking.meetingLink || booking.zoomLink || '';
                     const isConfirming = confirmCancelId === booking.id;
                     return (
-                      <tr key={booking.id} className="transition hover:bg-[var(--surface2)]/40">
-                        <td className="whitespace-nowrap px-4 py-3 font-semibold tabular-nums">
-                          <div>{booking.date}</div>
-                          <div className="text-[11px] font-normal text-[var(--muted)]">
+                      <tr key={booking.id} className="transition-colors hover:bg-[var(--surface2)]/40">
+                        <td className="whitespace-nowrap px-4 py-3 tabular-nums">
+                          <div className="font-semibold text-[var(--ink)]">{booking.date}</div>
+                          <div className="text-[11px] text-[var(--muted)]">
                             {formatTime12h(booking.time)} · {booking.duration}m
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-2 font-bold">
-                            <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: booking.color }}
-                            />
-                            <span className="truncate">{booking.eventTitle}</span>
+                          <div className="font-semibold text-[var(--ink)]">
+                            {booking.eventTitle}
                           </div>
+                          {booking.company && (
+                            <div className="text-[11px] text-[var(--muted)]">{booking.company}</div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
-                          <div className="font-semibold">{booking.name}</div>
+                          <div className="font-semibold text-[var(--ink)]">{booking.name}</div>
                           <div className="text-[11px] text-[var(--muted)]">{booking.email}</div>
                         </td>
                         <td className="px-4 py-3">
@@ -538,14 +647,16 @@ export function DashboardView({
                                 <Video size={12} /> Join
                               </a>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => onShareBooking(booking, 'email')}
-                              className="rounded-lg border border-[var(--line)] p-1.5 hover:border-[var(--accent)]"
-                              aria-label="Invite guest"
-                            >
-                              <Share2 size={13} />
-                            </button>
+                            {allowGuestInvites && (
+                              <button
+                                type="button"
+                                onClick={() => onShareBooking(booking, 'email')}
+                                className="rounded-lg border border-[var(--line)] p-1.5 hover:border-[var(--accent)]"
+                                aria-label="Invite guest"
+                              >
+                                <Share2 size={13} />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onCopy(joinLink, 'Meeting link copied')}
@@ -568,7 +679,7 @@ export function DashboardView({
                                   onCancel(booking);
                                   setConfirmCancelId(null);
                                 }}
-                                className="rounded-lg bg-[var(--danger)] px-2 py-1.5 text-[11px] font-bold text-white"
+                                className="rounded-lg bg-[var(--danger)] px-2 py-1.5 text-[11px] font-semibold text-white"
                               >
                                 Confirm
                               </button>
@@ -592,7 +703,6 @@ export function DashboardView({
             </div>
           ) : null}
 
-          {/* Card view (always shown on mobile, and on desktop when cards mode selected) */}
           {filtered.length > 0 && (
             <div className={`space-y-3 ${viewMode === 'table' ? 'md:hidden' : ''}`}>
               {filtered.map((booking) => {
@@ -605,33 +715,35 @@ export function DashboardView({
                 return (
                   <article
                     key={booking.id}
-                    className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 transition hover:border-[var(--accent)]/40 sm:p-5"
+                    className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--accent)]/40 sm:p-5"
                   >
                     <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: booking.color }}
-                          />
-                          <h3 className="font-extrabold">{booking.eventTitle}</h3>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <h3 className="text-base font-bold text-[var(--ink)]">
+                            {booking.eventTitle}
+                          </h3>
+                          <span aria-hidden="true" className="text-[var(--muted)]">·</span>
                           <PlatformBadge platform={booking.location} compact />
                           {booking.meetingSource === 'live_api' && (
-                            <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--accent)]">
-                              Verified Link
+                            <span className="text-xs font-medium text-[var(--accent)]">
+                              · Verified link
                             </span>
                           )}
                         </div>
-                        <p className="mt-1.5 break-words text-sm font-semibold">
-                          {booking.name}{' '}
-                          <span className="font-normal text-[var(--muted)]">
-                            · {booking.email}
+                        <p className="mt-1 break-words text-sm text-[var(--ink)]">
+                          <span className="font-semibold">{booking.name}</span>
+                          <span className="text-[var(--muted)]">
+                            {' '}· {booking.email}
                             {booking.company ? ` · ${booking.company}` : ''}
                           </span>
                         </p>
-                        <p className="mt-1 text-xs font-semibold text-[var(--muted)] tabular-nums">
+                        <p className="mt-1 text-xs text-[var(--muted)] tabular-nums">
                           {formatLongDate(booking.date)} · {formatTime12h(booking.time)} ·{' '}
-                          {booking.duration} min ({booking.timezone})
+                          {booking.duration} min · {booking.timezone}
+                          {booking.guests.length > 0
+                            ? ` · ${booking.guests.length} additional guest${booking.guests.length === 1 ? '' : 's'}`
+                            : ''}
                         </p>
                       </div>
 
@@ -646,13 +758,15 @@ export function DashboardView({
                             <Video size={13} /> Join {meta.shortLabel}
                           </a>
                         )}
-                        <button
-                          type="button"
-                          className={secondaryBtn}
-                          onClick={() => onShareBooking(booking, 'email')}
-                        >
-                          <Share2 size={12} /> Invite
-                        </button>
+                        {allowGuestInvites && (
+                          <button
+                            type="button"
+                            className={secondaryBtn}
+                            onClick={() => onShareBooking(booking, 'email')}
+                          >
+                            <Share2 size={12} /> Invite
+                          </button>
+                        )}
                         <button
                           type="button"
                           className={secondaryBtn}
@@ -671,70 +785,67 @@ export function DashboardView({
                       </div>
                     </div>
 
-                    {/* In-flow expandable details (zero overlays on any screen) */}
                     {isExpanded && (
                       <div className="mt-4 space-y-4 border-t border-[var(--line)] pt-4 text-xs">
                         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                           <div>
-                            <p className="font-bold uppercase tracking-wider text-[var(--muted)]">
-                              Meeting ID
-                            </p>
-                            <p className="mt-0.5 font-mono font-semibold">{booking.meetingId}</p>
-                          </div>
-                          <div>
-                            <p className="font-bold uppercase tracking-wider text-[var(--muted)]">
-                              Passcode
-                            </p>
-                            <p className="mt-0.5 font-mono font-semibold">{booking.passcode}</p>
-                          </div>
-                          <div>
-                            <p className="font-bold uppercase tracking-wider text-[var(--muted)]">
-                              Phone
-                            </p>
-                            <p className="mt-0.5 font-mono font-semibold">
-                              {booking.phone || '—'}
+                            <p className="font-medium text-[var(--muted)]">Meeting ID</p>
+                            <p className="mt-0.5 font-mono font-semibold text-[var(--ink)]">
+                              {booking.meetingId}
                             </p>
                           </div>
                           <div>
-                            <p className="font-bold uppercase tracking-wider text-[var(--muted)]">
-                              Guests
+                            <p className="font-medium text-[var(--muted)]">Passcode</p>
+                            <p className="mt-0.5 font-mono font-semibold text-[var(--ink)]">
+                              {booking.passcode}
                             </p>
-                            <p className="mt-0.5 font-semibold">
+                          </div>
+                          <div>
+                            <p className="font-medium text-[var(--muted)]">Phone</p>
+                            <p className="mt-0.5 font-mono font-semibold text-[var(--ink)]">
+                              {booking.phone || 'Not provided'}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="font-medium text-[var(--muted)]">Additional guests</p>
+                            <p className="mt-0.5 font-medium text-[var(--ink)]">
                               {booking.guests.length > 0 ? booking.guests.join(', ') : 'None added'}
                             </p>
                           </div>
                         </div>
 
                         {booking.notes && (
-                          <div className="rounded-xl bg-[var(--surface2)] px-3.5 py-2.5 text-xs text-[var(--muted)]">
-                            <span className="font-bold text-[var(--ink)]">Notes: </span>
+                          <div className="rounded-lg bg-[var(--surface2)]/70 px-3.5 py-2.5 text-xs text-[var(--muted)]">
+                            <span className="font-semibold text-[var(--ink)]">Notes: </span>
                             {booking.notes}
                           </div>
                         )}
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              className={secondaryBtn}
-                              onClick={() => {
-                                downloadBookingIcs(
-                                  booking,
-                                  settings.profile.name,
-                                  settings.profile.email,
-                                );
-                                onToast('.ics downloaded');
-                              }}
-                            >
-                              <IcsFileIcon size={13} /> .ics
-                            </button>
+                            {allowCalendarIcs && (
+                              <button
+                                type="button"
+                                className={secondaryBtn}
+                                onClick={() => {
+                                  downloadBookingIcs(
+                                    booking,
+                                    settings.profile.name,
+                                    settings.profile.email,
+                                  );
+                                  onToast('.ics downloaded');
+                                }}
+                              >
+                                <IcsFileIcon size={13} /> Download .ics
+                              </button>
+                            )}
                             <a
                               href={calLinks.google}
                               target="_blank"
                               rel="noopener noreferrer"
                               className={secondaryBtn}
                             >
-                              Google Cal <ExternalLink size={11} />
+                              Google Calendar <ExternalLink size={11} />
                             </a>
                             <a
                               href={calLinks.outlook365}
@@ -742,7 +853,7 @@ export function DashboardView({
                               rel="noopener noreferrer"
                               className={secondaryBtn}
                             >
-                              Outlook <ExternalLink size={11} />
+                              Outlook 365 <ExternalLink size={11} />
                             </a>
                           </div>
 
@@ -762,7 +873,7 @@ export function DashboardView({
                                     onCancel(booking);
                                     setConfirmCancelId(null);
                                   }}
-                                  className="rounded-lg bg-[var(--danger)] px-3 py-2 text-xs font-bold text-white"
+                                  className="rounded-lg bg-[var(--danger)] px-3 py-2 text-xs font-semibold text-white"
                                 >
                                   Confirm cancel
                                 </button>
@@ -771,14 +882,14 @@ export function DashboardView({
                                   onClick={() => setConfirmCancelId(null)}
                                   className={secondaryBtn}
                                 >
-                                  Keep
+                                  Keep meeting
                                 </button>
                               </>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => setConfirmCancelId(booking.id)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition hover:border-[var(--danger)]"
+                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:border-[var(--danger)]"
                               >
                                 <Trash2 size={12} /> Cancel
                               </button>
@@ -800,7 +911,8 @@ export function DashboardView({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-[var(--muted)]">
-              Create, pause, share, or embed your booking types directly.
+              {activeEventCount} live of {eventTypes.length} event types. Pause any type to hide it
+              from your public booking page.
             </p>
             {canManageEvents && (
               <button type="button" className={primaryBtn} onClick={onNewEvent}>
@@ -819,21 +931,18 @@ export function DashboardView({
               return (
                 <article
                   key={ev.id}
-                  className={`flex flex-col rounded-2xl border bg-[var(--surface)] p-5 transition ${
-                    ev.active ? 'border-[var(--line)]' : 'border-dashed border-[var(--line)] opacity-75'
+                  className={`flex flex-col rounded-xl border bg-[var(--surface)] p-5 transition-colors ${
+                    ev.active
+                      ? 'border-[var(--line)] hover:border-[var(--accent)]/40'
+                      : 'border-dashed border-[var(--line)] opacity-75'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full"
-                          style={{ backgroundColor: ev.color }}
-                        />
-                        <h3 className="truncate font-extrabold">{ev.title}</h3>
-                      </div>
-                      <p className="mt-1 text-xs font-semibold text-[var(--muted)] tabular-nums">
-                        {ev.duration} min · {ev.price || 'Free'} · {evBookings} booked
+                      <h3 className="truncate text-base font-bold text-[var(--ink)]">{ev.title}</h3>
+                      <p className="mt-1 text-xs text-[var(--muted)] tabular-nums">
+                        {ev.duration} min · {ev.price || 'Free'} · {evBookings} booking
+                        {evBookings === 1 ? '' : 's'} · {ev.active ? 'Live' : 'Paused'}
                       </p>
                     </div>
                     {canManageEvents && (
@@ -851,13 +960,12 @@ export function DashboardView({
                     </p>
                   )}
 
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
                     <PlatformBadge platform={ev.location} compact />
                     {ev.allowedPlatforms.length > 1 && (
-                      <span className="text-[11px] font-semibold text-[var(--muted)]">
-                        +{ev.allowedPlatforms.length - 1} choices
-                      </span>
+                      <span>· {ev.allowedPlatforms.length} choices for guests</span>
                     )}
+                    <span className="font-mono text-[11px]">· /{ev.slug}</span>
                   </div>
 
                   <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3">
@@ -875,13 +983,15 @@ export function DashboardView({
                     >
                       <Share2 size={12} /> Share
                     </button>
-                    <button
-                      type="button"
-                      className={secondaryBtn}
-                      onClick={() => onShareSchedule('embed', ev)}
-                    >
-                      <Code2 size={12} /> Embed
-                    </button>
+                    {allowCustomEmbeds && (
+                      <button
+                        type="button"
+                        className={secondaryBtn}
+                        onClick={() => onShareSchedule('embed', ev)}
+                      >
+                        <Code2 size={12} /> Embed
+                      </button>
+                    )}
                     {canManageEvents && (
                       <button
                         type="button"
@@ -903,33 +1013,22 @@ export function DashboardView({
       {section === 'platforms' && (
         <div className="space-y-4">
           <p className="text-sm text-[var(--muted)]">
-            See which conferencing platforms guests pick most across your workspace.
+            Overview of conferencing platforms enabled in your workspace and how often guests choose
+            each one.
           </p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="divide-y divide-[var(--line)] overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--surface)]">
             {platformBreakdown.map(({ meta, count, connected, eventCount }) => (
               <div
                 key={meta.id}
-                className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4"
+                className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
               >
-                <div className="flex items-start gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <PlatformMonogram platform={meta.id} size="md" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="truncate text-sm font-extrabold">{meta.label}</h3>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          connected
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                            : 'bg-[var(--surface2)] text-[var(--muted)]'
-                        }`}
-                      >
-                        {connected ? 'Active' : 'Off'}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-[var(--muted)] tabular-nums">
-                      <Users size={11} className="mr-1 inline" />
-                      {count} booking{count === 1 ? '' : 's'} · {eventCount} event
-                      {eventCount === 1 ? '' : 's'}
+                  <div className="min-w-0">
+                    <h3 className="truncate text-sm font-bold text-[var(--ink)]">{meta.label}</h3>
+                    <p className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
+                      {connected ? 'Enabled' : 'Off'} · {count} booking{count === 1 ? '' : 's'} ·{' '}
+                      {eventCount} event type{eventCount === 1 ? '' : 's'}
                     </p>
                   </div>
                 </div>
@@ -941,13 +1040,123 @@ export function DashboardView({
                       setRange('all');
                       setSection('meetings');
                     }}
-                    className="mt-3 w-full rounded-lg border border-[var(--line)] py-1.5 text-xs font-semibold transition hover:border-[var(--accent)]"
+                    className={secondaryBtn}
                   >
-                    Filter meetings
+                    View {count} meeting{count === 1 ? '' : 's'}
                   </button>
                 )}
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: INSIGHTS */}
+      {section === 'insights' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 divide-y divide-[var(--line)] overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--surface)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+            <div className="px-4 py-4 sm:px-5">
+              <p className="text-xs font-medium text-[var(--muted)]">Total bookings</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
+                {bookings.length}
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
+                {upcomingBookings.length} upcoming · {pastBookings.length} past
+              </p>
+            </div>
+            <div className="border-l border-[var(--line)] px-4 py-4 sm:border-l-0 sm:px-5">
+              <p className="text-xs font-medium text-[var(--muted)]">Unique guests</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
+                {uniqueGuestCount}
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--muted)]">Distinct attendee emails</p>
+            </div>
+            <div className="border-t border-[var(--line)] px-4 py-4 sm:border-t-0 sm:px-5">
+              <p className="text-xs font-medium text-[var(--muted)]">Average duration</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
+                {avgDuration}m
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
+                {formatTotalHours(totalMinutesAll)}
+              </p>
+            </div>
+            <div className="border-l border-t border-[var(--line)] px-4 py-4 sm:border-l-0 sm:border-t-0 sm:px-5">
+              <p className="text-xs font-medium text-[var(--muted)]">Top channel</p>
+              <p className="mt-1 truncate text-xl font-bold text-[var(--ink)]">
+                {topPlatform || '—'}
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
+                {connectedProviderCount} platform{connectedProviderCount === 1 ? '' : 's'} enabled
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-5 md:grid-cols-2">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+              <h2 className="text-sm font-bold text-[var(--ink)]">Bookings by platform</h2>
+              <p className="mt-0.5 text-xs text-[var(--muted)]">
+                Share of scheduled meetings per conferencing channel.
+              </p>
+              <div className="mt-4 space-y-3">
+                {platformBreakdown.filter((p) => p.count > 0).length === 0 ? (
+                  <p className="py-4 text-xs text-[var(--muted)]">No bookings recorded yet.</p>
+                ) : (
+                  platformBreakdown
+                    .filter((p) => p.count > 0)
+                    .map(({ meta, count }) => {
+                      const pct = bookings.length > 0 ? Math.round((count / bookings.length) * 100) : 0;
+                      return (
+                        <div key={meta.id} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-[var(--ink)]">{meta.label}</span>
+                            <span className="tabular-nums text-[var(--muted)]">
+                              {count} ({pct}%)
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface2)]">
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{ width: `${pct}%`, backgroundColor: meta.color }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+              <h2 className="text-sm font-bold text-[var(--ink)]">Bookings by event type</h2>
+              <p className="mt-0.5 text-xs text-[var(--muted)]">
+                Most popular meeting templates across your workspace.
+              </p>
+              <div className="mt-4 space-y-3">
+                {eventBreakdown.length === 0 ? (
+                  <p className="py-4 text-xs text-[var(--muted)]">No bookings recorded yet.</p>
+                ) : (
+                  eventBreakdown.map((item) => {
+                    const pct = bookings.length > 0 ? Math.round((item.count / bookings.length) * 100) : 0;
+                    return (
+                      <div key={item.title} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <span className="truncate font-semibold text-[var(--ink)]">{item.title}</span>
+                          <span className="shrink-0 tabular-nums text-[var(--muted)]">
+                            {item.count} ({pct}%)
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface2)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

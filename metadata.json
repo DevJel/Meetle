@@ -1,5 +1,8 @@
 {
   "name": "MEETLE",
   "description": "Meet, in a click. Minimalist meeting scheduling platform with event types, availability editor, auto Zoom/Meet links, and calendar invites.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

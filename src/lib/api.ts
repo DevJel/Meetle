@@ -1,17 +1,45 @@
 import type {
+  AiChatResponse,
+  AiStatusResponse,
   AuditLogEntry,
   AuthSessionResponse,
   Booking,
   BootstrapResponse,
+  CampaignAudienceType,
+  EmailCampaign,
+  EmailFolder,
+  EmailMessage,
   EmailOutboxItem,
+  EmailOverviewSnapshot,
+  EmailPlatformSettings,
+  EmailTemplate,
+  EmailTemplateCategory,
   EmailTemplatePreview,
   EventType,
   GeneratedMeeting,
+  Lead,
+  LeadActivity,
+  LeadSource,
+  LeadsSnapshot,
+  LeadStage,
+  McpApiToken,
+  McpConfigSnapshot,
+  McpExternalServer,
+  McpServerConfig,
+  McpToolId,
   MembershipWithTenant,
   NotificationItem,
   PlatformActivityEntry,
+  PlatformBindingTestResult,
+  PlatformConfig,
+  PlatformConfigResponse,
   PlatformId,
   PlatformOverview,
+  ProjectBoard,
+  ProjectCard,
+  ProjectColumn,
+  ProjectPriority,
+  ProjectsSnapshot,
   Role,
   SafeUser,
   SmtpStatus,
@@ -204,6 +232,36 @@ export const api = {
 
   logout(): Promise<{ ok: boolean }> {
     return request('/api/auth/logout', { method: 'POST' });
+  },
+
+  requestPasswordReset(email: string): Promise<{
+    challengeId?: string;
+    deliveryMode?: string;
+    previewOtp?: string;
+    message: string;
+  }> {
+    return request('/api/auth/password/reset/request', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  confirmPasswordReset(
+    challengeId: string,
+    code: string,
+    newPassword: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    return request('/api/auth/password/reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ challengeId, code, newPassword }),
+    });
+  },
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean }> {
+    return request('/api/auth/password/change', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
   },
 
   // Event Types & Bookings
@@ -441,6 +499,507 @@ export const api = {
 
   platformActivity(): Promise<{ activity: PlatformActivityEntry[] }> {
     return request('/api/platform/activity');
+  },
+
+  platformConfig(): Promise<PlatformConfigResponse> {
+    return request('/api/platform/config');
+  },
+
+  platformSaveConfig(patch: Partial<PlatformConfig>): Promise<PlatformConfigResponse> {
+    return request('/api/platform/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  platformTestBinding(bindingId: string): Promise<PlatformBindingTestResult> {
+    return request('/api/platform/bindings/test', {
+      method: 'POST',
+      body: JSON.stringify({ bindingId }),
+    });
+  },
+
+  platformCreateTenant(payload: {
+    name: string;
+    slug?: string;
+    domain?: string;
+    plan?: Tenant['plan'];
+    mfaRequired?: boolean;
+    ssoEnforced?: boolean;
+  }): Promise<{ tenant: Tenant }> {
+    return request('/api/platform/tenants', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  platformDeleteUser(userId: string): Promise<{ deleted: boolean; id: string }> {
+    return request(`/api/platform/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Project Management (Kanban Boards & Cards)
+  projectsOverview(): Promise<ProjectsSnapshot> {
+    return request('/api/projects');
+  },
+
+  createProjectBoard(payload: {
+    name: string;
+    description?: string;
+    accentColor?: string;
+    columns?: Array<{ title: string; wipLimit?: number; color?: string }>;
+  }): Promise<{ board: ProjectBoard }> {
+    return request('/api/projects/boards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateProjectBoard(
+    boardId: string,
+    patch: { name?: string; description?: string; accentColor?: string; columns?: ProjectColumn[] },
+  ): Promise<{ board: ProjectBoard }> {
+    return request(`/api/projects/boards/${encodeURIComponent(boardId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteProjectBoard(boardId: string): Promise<{ deleted: boolean }> {
+    return request(`/api/projects/boards/${encodeURIComponent(boardId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createProjectCard(payload: {
+    boardId: string;
+    columnId: string;
+    title: string;
+    description?: string;
+    priority?: ProjectPriority;
+    color?: string;
+    labels?: string[];
+    labelColors?: Record<string, string>;
+    assigneeId?: string;
+    assigneeName?: string;
+    dueDate?: string;
+    linkedBookingId?: string;
+    linkedLeadId?: string;
+    checklist?: Array<{ id?: string; text: string; done?: boolean }>;
+  }): Promise<{ card: ProjectCard }> {
+    return request('/api/projects/cards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateProjectCard(
+    cardId: string,
+    patch: Partial<
+      Pick<
+        ProjectCard,
+        | 'columnId'
+        | 'order'
+        | 'title'
+        | 'description'
+        | 'priority'
+        | 'color'
+        | 'labels'
+        | 'labelColors'
+        | 'assigneeId'
+        | 'assigneeName'
+        | 'dueDate'
+        | 'checklist'
+        | 'linkedBookingId'
+        | 'linkedLeadId'
+        | 'archived'
+      >
+    >,
+  ): Promise<{ card: ProjectCard }> {
+    return request(`/api/projects/cards/${encodeURIComponent(cardId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  moveProjectCard(payload: {
+    cardId: string;
+    toColumnId: string;
+    toIndex?: number;
+  }): Promise<{ cards: ProjectCard[] }> {
+    return request('/api/projects/cards/move', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  addProjectCardComment(cardId: string, text: string): Promise<{ card: ProjectCard }> {
+    return request(`/api/projects/cards/${encodeURIComponent(cardId)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+
+  deleteProjectCard(cardId: string): Promise<{ deleted: boolean }> {
+    return request(`/api/projects/cards/${encodeURIComponent(cardId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Leads CRM Pipeline
+  leadsOverview(): Promise<LeadsSnapshot> {
+    return request('/api/leads');
+  },
+
+  updateLeadStageColors(
+    patch: Partial<Record<LeadStage, string>>,
+  ): Promise<{ stageColors: Record<LeadStage, string> }> {
+    return request('/api/leads/stage-colors', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  createLead(payload: {
+    name: string;
+    email: string;
+    phone?: string;
+    company?: string;
+    title?: string;
+    stage?: LeadStage;
+    source?: LeadSource;
+    value?: number;
+    currency?: string;
+    score?: number;
+    color?: string;
+    ownerId?: string;
+    ownerName?: string;
+    tags?: string[];
+    nextFollowUp?: string;
+    linkedBookingId?: string;
+    notes?: string;
+  }): Promise<{ lead: Lead }> {
+    return request('/api/leads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateLead(
+    leadId: string,
+    patch: Partial<
+      Pick<
+        Lead,
+        | 'name'
+        | 'email'
+        | 'phone'
+        | 'company'
+        | 'title'
+        | 'stage'
+        | 'source'
+        | 'value'
+        | 'currency'
+        | 'score'
+        | 'color'
+        | 'ownerId'
+        | 'ownerName'
+        | 'tags'
+        | 'nextFollowUp'
+        | 'linkedBookingId'
+        | 'notes'
+      >
+    >,
+  ): Promise<{ lead: Lead }> {
+    return request(`/api/leads/${encodeURIComponent(leadId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  addLeadActivity(
+    leadId: string,
+    payload: { type: LeadActivity['type']; text: string },
+  ): Promise<{ lead: Lead }> {
+    return request(`/api/leads/${encodeURIComponent(leadId)}/activities`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  importLeadsFromBookings(): Promise<{ created: Lead[]; skipped: number }> {
+    return request('/api/leads/import-from-bookings', { method: 'POST' });
+  },
+
+  deleteLead(leadId: string): Promise<{ deleted: boolean }> {
+    return request(`/api/leads/${encodeURIComponent(leadId)}`, { method: 'DELETE' });
+  },
+
+  // AI Assistant & MCP Integration
+  aiStatus(): Promise<AiStatusResponse> {
+    return request('/api/ai/status');
+  },
+
+  aiChat(payload: {
+    prompt: string;
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    enabledTools?: McpToolId[];
+  }): Promise<AiChatResponse> {
+    return request('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  mcpConfig(): Promise<McpConfigSnapshot> {
+    return request('/api/mcp/config');
+  },
+
+  updateMcpConfig(patch: {
+    enabled?: boolean;
+    allowWrites?: boolean;
+    rateLimitPerMin?: number;
+    toolToggles?: Record<string, boolean>;
+  }): Promise<{ config: McpServerConfig }> {
+    return request('/api/mcp/config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  createMcpToken(payload: {
+    name: string;
+    scopes: Array<'read' | 'write'>;
+  }): Promise<{ token: McpApiToken; plaintextToken: string }> {
+    return request('/api/mcp/tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revokeMcpToken(tokenId: string): Promise<{ revoked: boolean }> {
+    return request(`/api/mcp/tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  testMcpTool(payload: {
+    toolName?: string;
+    arguments?: Record<string, unknown>;
+  }): Promise<{ ok: boolean; data?: unknown; error?: string; latencyMs?: number; response?: unknown }> {
+    return request('/api/mcp/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  addMcpExternalServer(payload: {
+    name: string;
+    url: string;
+    transport: 'http' | 'sse';
+    description?: string;
+  }): Promise<{ server: McpExternalServer }> {
+    return request('/api/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateMcpExternalServer(
+    serverId: string,
+    patch: Partial<Pick<McpExternalServer, 'enabled' | 'name' | 'description'>>,
+  ): Promise<{ server: McpExternalServer }> {
+    return request(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteMcpExternalServer(serverId: string): Promise<{ deleted: boolean }> {
+    return request(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Email Platform & Campaign Blasting (AWS SES SMTP)
+  emailOverview(): Promise<EmailOverviewSnapshot> {
+    return request('/api/email/overview');
+  },
+
+  sendEmailMessage(payload: {
+    to: string[];
+    cc?: string[];
+    bcc?: string[];
+    subject: string;
+    htmlBody?: string;
+    textBody?: string;
+    isHtml?: boolean;
+    replyTo?: string;
+    threadId?: string;
+    scheduledAt?: string;
+    templateId?: string;
+    labels?: string[];
+  }): Promise<{ message: EmailMessage }> {
+    return request('/api/email/messages', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateEmailMessage(
+    id: string,
+    patch: Partial<Pick<EmailMessage, 'read' | 'starred' | 'folder' | 'labels' | 'scheduledAt' | 'subject' | 'htmlBody' | 'textBody'>>,
+  ): Promise<{ message: EmailMessage }> {
+    return request(`/api/email/messages/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  retryEmailMessage(id: string): Promise<{ message: EmailMessage }> {
+    return request(`/api/email/messages/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    });
+  },
+
+  deleteEmailMessage(id: string): Promise<{ deleted: boolean }> {
+    return request(`/api/email/messages/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createEmailTemplate(payload: {
+    name: string;
+    category: EmailTemplateCategory;
+    subject: string;
+    preheader?: string;
+    htmlBody: string;
+    textBody?: string;
+    accentColor?: string;
+  }): Promise<{ template: EmailTemplate }> {
+    return request('/api/email/templates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateEmailTemplate(
+    id: string,
+    patch: Partial<Pick<EmailTemplate, 'name' | 'category' | 'subject' | 'preheader' | 'htmlBody' | 'textBody' | 'accentColor'>>,
+  ): Promise<{ template: EmailTemplate }> {
+    return request(`/api/email/templates/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteEmailTemplate(id: string): Promise<{ deleted: boolean }> {
+    return request(`/api/email/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createEmailCampaign(payload: {
+    name: string;
+    subject: string;
+    preheader?: string;
+    fromName?: string;
+    replyTo?: string;
+    templateId?: string;
+    htmlBody: string;
+    textBody?: string;
+    audienceType: CampaignAudienceType;
+    audienceStage?: LeadStage;
+    manualRecipients?: Array<{ email: string; name?: string; company?: string }>;
+    scheduledAt?: string;
+    batchSize?: number;
+    delayMs?: number;
+    includeUnsubscribe?: boolean;
+  }): Promise<{ campaign: EmailCampaign }> {
+    return request('/api/email/campaigns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateEmailCampaign(
+    id: string,
+    patch: {
+      name?: string;
+      subject?: string;
+      preheader?: string;
+      fromName?: string;
+      replyTo?: string;
+      templateId?: string;
+      htmlBody?: string;
+      textBody?: string;
+      audienceType?: CampaignAudienceType;
+      audienceStage?: LeadStage;
+      manualRecipients?: Array<{ email: string; name?: string; company?: string }>;
+      scheduledAt?: string | null;
+      batchSize?: number;
+      delayMs?: number;
+      includeUnsubscribe?: boolean;
+      status?: EmailCampaign['status'];
+    },
+  ): Promise<{ campaign: EmailCampaign }> {
+    return request(`/api/email/campaigns/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  sendEmailCampaign(id: string): Promise<{ campaign: EmailCampaign }> {
+    return request(`/api/email/campaigns/${encodeURIComponent(id)}/send`, {
+      method: 'POST',
+    });
+  },
+
+  sendEmailCampaignTest(
+    id: string,
+    toEmail: string,
+  ): Promise<{ delivered: boolean; status: string; errorMessage?: string }> {
+    return request(`/api/email/campaigns/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: JSON.stringify({ toEmail }),
+    });
+  },
+
+  deleteEmailCampaign(id: string): Promise<{ deleted: boolean }> {
+    return request(`/api/email/campaigns/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  updateEmailSettings(
+    patch: Partial<EmailPlatformSettings>,
+  ): Promise<{ settings: EmailPlatformSettings }> {
+    return request('/api/email/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  verifyEmailSmtp(toEmail?: string): Promise<{
+    configured: boolean;
+    delivered: boolean;
+    status: string;
+    host: string;
+    port: number;
+    region: string;
+    errorMessage?: string;
+  }> {
+    return request('/api/email/settings/test-smtp', {
+      method: 'POST',
+      body: JSON.stringify({ toEmail }),
+    });
+  },
+
+  moveEmailFolder(id: string, folder: EmailFolder): Promise<{ message: EmailMessage }> {
+    return request(`/api/email/messages/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ folder }),
+    });
   },
 };
 

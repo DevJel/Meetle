@@ -1,10 +1,10 @@
 # Deploying MEETLE to GitHub & Cloudflare Pages
 
-MEETLE uses a unified architecture:
+MEETLE supports dual-runtime deployment with full API parity:
 
 - **Frontend** builds with Vite into `dist/`.
-- **Backend API** lives in `functions/api/[[route]].ts` and reuses `server/meetle-core.ts` (zero Node-only dependencies).
-- **Database** uses **Cloudflare D1** when bound as `DB`, and automatically falls back to an in-memory store for instant zero-config previews.
+- **Node.js Runtime** runs `server.ts` (`npm run start`) with direct AWS SES SMTP (`nodemailer`) and a 30-second background scheduler for scheduled emails and campaigns.
+- **Cloudflare Pages Runtime** serves `functions/api/[[route]].ts` reusing all Web-standard helpers in `server/`.
 
 ---
 
@@ -13,7 +13,7 @@ MEETLE uses a unified architecture:
 ```bash
 git init
 git add .
-git commit -m "feat: add MS Teams, multi-platform scheduling, and Cloudflare architecture"
+git commit -m "feat: complete workspace subtabs, email platform, AI & MCP, and docs"
 git branch -M main
 git remote add origin https://github.com/YOUR_USERNAME/Meetle.git
 git push -u origin main
@@ -21,75 +21,60 @@ git push -u origin main
 
 ---
 
-## 2. Option A — Direct Cloudflare Pages Git Integration (Recommended)
+## 2. Cloudflare Pages Git Integration
 
-1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**.
-2. Select your `Meetle` GitHub repository.
-3. Configure build settings:
+1. Open [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**.
+2. Select your repository.
+3. Build settings:
    - **Production branch**: `main`
    - **Build command**: `npm run build`
    - **Build output directory**: `dist`
-4. Click **Save and Deploy**. Cloudflare automatically compiles `functions/api/[[route]].ts` alongside `dist/`.
+4. Deploy — Cloudflare compiles `functions/api/[[route]].ts` alongside `dist/`.
 
 ---
 
-## 3. Option B — GitHub Actions CI/CD (Included)
+## 3. GitHub Actions CI/CD (Optional)
 
-This repository includes `.github/workflows/deploy.yml` which type-checks, builds, and deploys via Wrangler on every push to `main`.
-
-1. Create a Cloudflare API Token with **Cloudflare Pages: Edit** permission.
-2. In your GitHub repo go to **Settings → Secrets and variables → Actions** and add:
-   - `CLOUDFLARE_API_TOKEN`
-   - `CLOUDFLARE_ACCOUNT_ID`
-3. Push to `main` — GitHub Actions will verify and deploy automatically.
+`.github/workflows/deploy.yml` type-checks, builds, and deploys via Wrangler on pushes to `main`. Configure repository secrets:
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
 
 ---
 
-## 4. Enable Persistent Storage with Cloudflare D1
+## 4. Environment Variables & Secrets
 
-Without D1, bookings and settings work in memory per Worker isolate. For durable production storage:
+Set server-side secrets in your host environment (never prefix private secrets with `VITE_`):
 
 ```bash
-# 1. Create the database
-npx wrangler d1 create meetle-db
+# Core Auth & Security
+SESSION_SECRET=<32-byte-random-hex>
+PLATFORM_ADMIN_EMAIL=admin@yourdomain.com
+PLATFORM_ADMIN_PASSWORD=<strong-password>
 
-# 2. Copy the returned database_id into wrangler.toml under [[d1_databases]]
+# AI Assistant (Gemini)
+GEMINI_API_KEY=<gemini-api-key>
 
-# 3. Apply the schema
-npx wrangler d1 execute meetle-db --remote --file=./functions/schema.sql
+# Email (AWS SES SMTP for Node.js, or HTTPS relay for Cloudflare Workers)
+AWS_REGION=us-east-1
+AWS_SES_SMTP_HOST=email-smtp.us-east-1.amazonaws.com
+AWS_SES_SMTP_PORT=587
+AWS_SES_SMTP_USER=<ses-smtp-user>
+AWS_SES_SMTP_PASS=<ses-smtp-pass>
+AWS_SES_FROM_EMAIL=no-reply@yourdomain.com
+AWS_SES_FROM_NAME=MEETLE
+EMAIL_INBOUND_SECRET=<optional-random-secret>
+EMAIL_WEBHOOK_URL=https://your-https-relay.example/send
+EMAIL_WEBHOOK_TOKEN=<optional-bearer-token>
+
+# Optional Live Video Provider APIs (falls back to Instant Link Mode if omitted)
+MS_TENANT_ID / MS_CLIENT_ID / MS_CLIENT_SECRET / MS_ORGANIZER_USER_ID
+ZOOM_ACCOUNT_ID / ZOOM_CLIENT_ID / ZOOM_CLIENT_SECRET
+GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN
+WEBEX_BOT_TOKEN
 ```
 
-Then in Cloudflare Dashboard → **Pages project → Settings → Functions → D1 database bindings**, bind variable name **`DB`** to `meetle-db` and redeploy.
+Verify deployment liveness at:
 
----
-
-## 5. Configure Live Video Platform Secrets (Optional)
-
-MEETLE works immediately in **Instant Link Mode** with zero secrets. To create real meetings via provider APIs, add encrypted secrets in Cloudflare Pages (**Settings → Environment variables → Add secret**) or via CLI:
-
-```bash
-# Microsoft Teams (Microsoft Graph API)
-npx wrangler pages secret put MS_TENANT_ID
-npx wrangler pages secret put MS_CLIENT_ID
-npx wrangler pages secret put MS_CLIENT_SECRET
-npx wrangler pages secret put MS_ORGANIZER_USER_ID
-
-# Zoom (Server-to-Server OAuth)
-npx wrangler pages secret put ZOOM_ACCOUNT_ID
-npx wrangler pages secret put ZOOM_CLIENT_ID
-npx wrangler pages secret put ZOOM_CLIENT_SECRET
-
-# Google Meet (Calendar API)
-npx wrangler pages secret put GOOGLE_CLIENT_ID
-npx wrangler pages secret put GOOGLE_CLIENT_SECRET
-npx wrangler pages secret put GOOGLE_REFRESH_TOKEN
-
-# Cisco Webex
-npx wrangler pages secret put WEBEX_BOT_TOKEN
-```
-
-Verify which live providers and storage backend are active at:
-
-```
+```text
 https://your-project.pages.dev/api/health
 ```

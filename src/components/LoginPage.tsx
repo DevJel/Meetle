@@ -6,7 +6,7 @@ import {
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
-import type { AuthSessionResponse, SmtpStatus } from '../types/meetle.ts';
+import type { AuthSessionResponse, PublicPlatformSettings, SmtpStatus } from '../types/meetle.ts';
 import { api } from '../lib/api.ts';
 import { MeetleLogo } from './MeetleLogo.tsx';
 import otpShot from '../assets/images/meetle_otp_shot_1798573029589.jpg';
@@ -17,13 +17,14 @@ const inputClass =
 const primaryBtn =
   'inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-5 py-3 text-sm font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-50';
 
-type AuthMode = 'login' | 'otp_request' | 'otp_verify' | 'signup';
+type AuthMode = 'login' | 'otp_request' | 'otp_verify' | 'signup' | 'reset_request' | 'reset_confirm';
 
 export function LoginPage({
   setupRequired,
   smtpStatus,
   inviteToken,
   redirectReason,
+  platformSettings,
   onNavigate,
   onAuthenticated,
 }: {
@@ -31,6 +32,7 @@ export function LoginPage({
   smtpStatus: SmtpStatus | null;
   inviteToken?: string | null;
   redirectReason?: string | null;
+  platformSettings?: PublicPlatformSettings | null;
   onNavigate: (path: string) => void;
   onAuthenticated: (session: AuthSessionResponse) => void;
 }) {
@@ -45,6 +47,10 @@ export function LoginPage({
   const [otpCode, setOtpCode] = useState('');
   const [previewOtp, setPreviewOtp] = useState<string | null>(null);
   const [deliveryMode, setDeliveryMode] = useState<string | null>(null);
+
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [notice, setNotice] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -102,6 +108,58 @@ export function LoginPage({
       onAuthenticated(session);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid verification code');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleRequestPasswordReset(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setLoading(true);
+    try {
+      const res = await api.requestPasswordReset(email);
+      setChallengeId(res.challengeId ?? '');
+      setPreviewOtp(res.previewOtp ?? null);
+      setDeliveryMode(res.deliveryMode ?? null);
+      setOtpCode('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setNotice(res.message);
+      setMode('reset_confirm');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send reset code');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleConfirmPasswordReset(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    if (newPassword !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    if (!challengeId) {
+      setError('Please request a new reset code first.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await api.confirmPasswordReset(challengeId, otpCode, newPassword);
+      setPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setOtpCode('');
+      setPreviewOtp(null);
+      setChallengeId('');
+      setNotice(res.message || 'Password updated. Sign in with your new password.');
+      setMode('login');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reset password');
     } finally {
       setLoading(false);
     }
@@ -204,19 +262,39 @@ export function LoginPage({
                 ? 'Enter verification code'
                 : mode === 'otp_request'
                   ? 'Sign in with Email OTP'
-                  : mode === 'signup'
-                    ? inviteToken
-                      ? 'Accept team invitation'
-                      : 'Create your account'
-                    : 'Sign in'}
+                  : mode === 'reset_request'
+                    ? 'Reset your password'
+                    : mode === 'reset_confirm'
+                      ? 'Set a new password'
+                      : mode === 'signup'
+                        ? inviteToken
+                          ? 'Accept team invitation'
+                          : 'Create your account'
+                        : 'Sign in'}
             </h2>
             <p className="mt-1.5 text-sm text-[var(--muted)]">
               {mode === 'signup'
                 ? inviteToken
                   ? 'Finish setting up your profile to join the invited workspace.'
                   : 'Set up your MEETLE workspace to start sharing booking links.'
-                : redirectReason || 'Access your bookings, profile, and scheduling settings.'}
+                : mode === 'reset_request'
+                  ? 'Enter your account email and we will send a 6-digit recovery code.'
+                  : mode === 'reset_confirm'
+                    ? 'Enter the 6-digit code from your email and choose a strong new password.'
+                    : redirectReason || 'Access your bookings, profile, and scheduling settings.'}
             </p>
+
+            {platformSettings?.maintenanceMode && (
+              <p className="mt-5 rounded-lg border border-[#c99a2e]/40 bg-[#c99a2e]/10 px-3.5 py-2.5 text-xs font-medium text-[#9a7215]">
+                {platformSettings.maintenanceMessage || 'Scheduled platform maintenance is in progress.'}
+              </p>
+            )}
+
+            {notice && (
+              <p className="mt-5 rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--accent)]">
+                {notice}
+              </p>
+            )}
 
             {error && (
               <p className="mt-5 rounded-lg border border-[var(--danger)]/30 bg-[var(--danger)]/10 px-3.5 py-2.5 text-sm font-medium text-[var(--danger)]">
@@ -242,9 +320,22 @@ export function LoginPage({
                   />
                 </div>
                 <div>
-                  <label className={labelClass} htmlFor="login-pw">
-                    Password
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-[var(--muted)]" htmlFor="login-pw">
+                      Password
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setNotice('');
+                        setMode('reset_request');
+                      }}
+                      className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
                   <input
                     id="login-pw"
                     type="password"
@@ -273,19 +364,25 @@ export function LoginPage({
                 </button>
 
                 <div className="pt-3 text-center">
-                  <p className="text-xs text-[var(--muted)]">
-                    Don&apos;t have an account?{' '}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        setMode('signup');
-                      }}
-                      className="font-semibold text-[var(--accent)] hover:underline"
-                    >
-                      Sign up
-                    </button>
-                  </p>
+                  {platformSettings?.allowPublicSignup !== false || setupRequired || Boolean(inviteToken) ? (
+                    <p className="text-xs text-[var(--muted)]">
+                      Don&apos;t have an account?{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError('');
+                          setMode('signup');
+                        }}
+                        className="font-semibold text-[var(--accent)] hover:underline"
+                      >
+                        Sign up
+                      </button>
+                    </p>
+                  ) : (
+                    <p className="text-xs text-[var(--muted)]">
+                      New accounts are currently invite-only.
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={() => onNavigate('/book')}
@@ -389,6 +486,123 @@ export function LoginPage({
                   className="w-full text-center text-xs font-semibold text-[var(--accent)] hover:underline"
                 >
                   Request a new code
+                </button>
+              </form>
+            )}
+
+            {mode === 'reset_request' && (
+              <form onSubmit={(e) => void handleRequestPasswordReset(e)} className="mt-6 space-y-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setNotice('');
+                    setMode('login');
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)]"
+                >
+                  <ArrowLeft size={14} /> Back to sign in
+                </button>
+                <div>
+                  <label className={labelClass} htmlFor="reset-email">
+                    Account email
+                  </label>
+                  <input
+                    id="reset-email"
+                    type="email"
+                    className={inputClass}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@company.com"
+                    autoComplete="email"
+                    required
+                  />
+                </div>
+                <button type="submit" disabled={loading} className={primaryBtn}>
+                  <Mail size={16} />
+                  {loading ? 'Sending reset code…' : 'Send reset code'}
+                </button>
+              </form>
+            )}
+
+            {mode === 'reset_confirm' && (
+              <form onSubmit={(e) => void handleConfirmPasswordReset(e)} className="mt-6 space-y-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setNotice('');
+                    setMode('reset_request');
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)]"
+                >
+                  <ArrowLeft size={14} /> Request a new code
+                </button>
+                {previewOtp && (
+                  <div className="rounded-lg border border-[var(--gold)]/40 bg-[var(--gold)]/10 px-4 py-3 text-xs">
+                    <strong className="block text-[var(--ink)]">
+                      Reset code ({deliveryMode || 'preview mode'})
+                    </strong>
+                    <span className="font-mono text-sm font-extrabold tracking-widest text-[var(--ink)]">
+                      {previewOtp}
+                    </span>
+                  </div>
+                )}
+                <div>
+                  <label className={labelClass} htmlFor="reset-code">
+                    6-digit reset code
+                  </label>
+                  <input
+                    id="reset-code"
+                    inputMode="numeric"
+                    maxLength={6}
+                    className={`${inputClass} text-center font-mono text-2xl font-bold tracking-[0.38em] tabular-nums`}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    autoFocus
+                    required
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="reset-new-pw">
+                    New password
+                  </label>
+                  <input
+                    id="reset-new-pw"
+                    type="password"
+                    className={inputClass}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Create a strong password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="reset-confirm-pw">
+                    Confirm new password
+                  </label>
+                  <input
+                    id="reset-confirm-pw"
+                    type="password"
+                    className={inputClass}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your new password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading || otpCode.length !== 6 || newPassword.length < 8}
+                  className={primaryBtn}
+                >
+                  <KeyRound size={16} />
+                  {loading ? 'Updating password…' : 'Update password'}
                 </button>
               </form>
             )}
